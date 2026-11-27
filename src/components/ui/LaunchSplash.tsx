@@ -204,8 +204,7 @@ export function LaunchSplash({ onComplete, durationMs = 5000 }: LaunchSplashProp
                 style={{ width: `${progress}%` }}
               />
             </div>
-            <div className="flex items-center justify-between text-[11px] font-mono text-emerald-200/75 tabular-nums">
-              <span>Chargement de la plateforme</span>
+            <div className="flex items-center justify-center text-[11px] font-mono text-emerald-200/75 tabular-nums">
               <span className="font-semibold text-[#65EC3B]">{progress} %</span>
             </div>
           </div>
