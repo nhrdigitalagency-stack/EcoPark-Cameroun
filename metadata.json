@@ -1,0 +1,6 @@
+{
+  "name": "EcoPark Cameroun",
+  "description": "Application web de gestion centralisée pour EcoPark Cameroun : visiteurs présents en temps réel, entrées et sorties, réservations, billetterie QR code, caisse, rapports et mode hors ligne.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

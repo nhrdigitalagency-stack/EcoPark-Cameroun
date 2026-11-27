@@ -1,0 +1,438 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-eco-primary: #0E5A33;
+  --color-eco-primary-dark: #0A3F25;
+  --color-eco-accent: #4CAF1F;
+  --color-eco-neon: #52E526;
+  --color-eco-accent-soft: #E8F5E0;
+  --color-eco-bg: #F4F7F2;
+  --color-eco-surface: #FFFFFF;
+  --color-eco-border: #E2E8DF;
+  --color-eco-ink: #14281D;
+  --color-eco-muted: #5F7367;
+  --color-eco-success: #16A34A;
+  --color-eco-warning: #D97706;
+  --color-eco-danger: #DC2626;
+  --color-eco-info: #2563EB;
+}
+
+@layer base {
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--color-eco-bg);
+    background-image:
+      radial-gradient(circle at 12% 0%, rgba(82, 229, 38, 0.08), transparent 36%),
+      radial-gradient(circle at 92% 18%, rgba(14, 90, 51, 0.07), transparent 42%);
+    background-attachment: fixed;
+    color: var(--color-eco-ink);
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  button, a, input, select, textarea {
+    outline-color: var(--color-eco-accent);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-eco-neon);
+    outline-offset: 2px;
+    box-shadow: 0 0 0 4px rgba(82, 229, 38, 0.18);
+  }
+
+  input, select, textarea {
+    transition: border-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1),
+      background-color 180ms ease;
+  }
+
+  input:focus, select:focus, textarea:focus {
+    border-color: #36B81A;
+    box-shadow: 0 0 0 3px rgba(82, 229, 38, 0.16), 0 0 14px -4px rgba(76, 175, 31, 0.28);
+  }
+
+  /* Smooth hover feedback on table rows across all modules */
+  tbody tr {
+    transition: background-color 160ms ease, box-shadow 160ms ease;
+  }
+
+  tbody tr:hover {
+    background-color: rgba(232, 245, 224, 0.42);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ============================================================================
+   EcoPark Executive Glassmorphism, Green Neon Hover & Micro-Animations
+   ============================================================================ */
+
+@keyframes ecoFadeUp {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.992);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ecoModalIn {
+  0% {
+    opacity: 0;
+    transform: translateY(12px) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ecoBackdropIn {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes ecoNeonPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(82, 229, 38, 0.42), 0 0 14px -2px rgba(82, 229, 38, 0.48);
+  }
+  50% {
+    box-shadow: 0 0 0 5px rgba(82, 229, 38, 0), 0 0 22px 0 rgba(82, 229, 38, 0.65);
+  }
+}
+
+.eco-page-enter {
+  animation: ecoFadeUp 300ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.eco-modal-backdrop {
+  animation: ecoBackdropIn 180ms ease-out both;
+}
+
+.eco-modal-panel {
+  animation: ecoModalIn 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Staggered reveal for KPI strips and executive grid items */
+.eco-stagger > * {
+  animation: ecoFadeUp 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.eco-stagger > *:nth-child(1) { animation-delay: 25ms; }
+.eco-stagger > *:nth-child(2) { animation-delay: 75ms; }
+.eco-stagger > *:nth-child(3) { animation-delay: 125ms; }
+.eco-stagger > *:nth-child(4) { animation-delay: 175ms; }
+.eco-stagger > *:nth-child(5) { animation-delay: 215ms; }
+.eco-stagger > *:nth-child(6) { animation-delay: 255ms; }
+
+/* Frosted Light Glass Surface (Header, Modals, Executive Cards) */
+.eco-glass {
+  background: rgba(255, 255, 255, 0.8);
+  backdrop-filter: blur(16px) saturate(145%);
+  -webkit-backdrop-filter: blur(16px) saturate(145%);
+  border: 1px solid rgba(226, 232, 223, 0.9);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 8px 24px -12px rgba(14, 90, 51, 0.1);
+}
+
+/* Deep Botanical Glass Surface (Sidebar, Gate Kiosk, Hero Overlays) */
+.eco-glass-dark {
+  background: linear-gradient(165deg, rgba(14, 90, 51, 0.95) 0%, rgba(8, 52, 29, 0.97) 60%, rgba(6, 36, 20, 0.99) 100%);
+  backdrop-filter: blur(18px) saturate(150%);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  border-color: rgba(82, 229, 38, 0.22);
+}
+
+/* Interactive Card with Smooth Lift & Luminous Green Neon Border on Hover */
+.eco-neon-card {
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(12px) saturate(135%);
+  -webkit-backdrop-filter: blur(12px) saturate(135%);
+  border: 1px solid rgba(217, 228, 213, 0.95);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    0 2px 10px -4px rgba(14, 90, 51, 0.06);
+  transition:
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 220ms ease,
+    box-shadow 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 220ms ease;
+}
+
+.eco-neon-card:hover {
+  transform: translateY(-2px);
+  background: rgba(255, 255, 255, 0.96);
+  border-color: rgba(76, 175, 31, 0.62);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 1),
+    0 14px 28px -12px rgba(14, 90, 51, 0.18),
+    0 0 0 1px rgba(82, 229, 38, 0.28),
+    0 0 24px -4px rgba(82, 229, 38, 0.32);
+}
+
+/* Primary Action Button with Green Neon Sheen & Tactile Press */
+.eco-neon-btn {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(135deg, #0E5A33 0%, #167943 100%);
+  border: 1px solid rgba(82, 229, 38, 0.35);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 4px 14px -4px rgba(14, 90, 51, 0.42);
+  transition:
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 200ms ease,
+    filter 200ms ease;
+}
+
+.eco-neon-btn::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    115deg,
+    transparent 20%,
+    rgba(255, 255, 255, 0.24) 48%,
+    rgba(134, 239, 172, 0.2) 54%,
+    transparent 76%
+  );
+  transform: translateX(-125%);
+  transition: transform 560ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+
+.eco-neon-btn:hover {
+  transform: translateY(-1px);
+  border-color: rgba(82, 229, 38, 0.78);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.32),
+    0 10px 24px -6px rgba(14, 90, 51, 0.45),
+    0 0 20px -2px rgba(82, 229, 38, 0.55);
+}
+
+.eco-neon-btn:hover::after {
+  transform: translateX(125%);
+}
+
+.eco-neon-btn:active {
+  transform: translateY(0) scale(0.985);
+}
+
+/* Secondary Ghost/Outline Button with Subtle Neon Rim Hover */
+.eco-neon-outline {
+  transition:
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 200ms ease,
+    box-shadow 220ms ease,
+    background-color 200ms ease,
+    color 200ms ease;
+}
+
+.eco-neon-outline:hover {
+  transform: translateY(-1px);
+  border-color: rgba(76, 175, 31, 0.72);
+  box-shadow: 0 6px 18px -8px rgba(14, 90, 51, 0.22), 0 0 16px -4px rgba(82, 229, 38, 0.38);
+}
+
+.eco-neon-outline:active {
+  transform: translateY(0) scale(0.985);
+}
+
+/* Sidebar Active Item & Hover Glow */
+.eco-nav-active {
+  background: linear-gradient(135deg, #3FA518 0%, #52C924 100%);
+  border: 1px solid rgba(163, 255, 130, 0.45);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.32),
+    0 6px 18px -4px rgba(82, 229, 38, 0.55),
+    0 0 14px -2px rgba(82, 229, 38, 0.42);
+}
+
+.eco-nav-item {
+  border: 1px solid transparent;
+  transition:
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 180ms ease,
+    border-color 180ms ease,
+    box-shadow 220ms ease,
+    color 180ms ease;
+}
+
+.eco-nav-item:hover {
+  transform: translateX(3px);
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(82, 229, 38, 0.28);
+  box-shadow: 0 0 16px -6px rgba(82, 229, 38, 0.42);
+}
+
+/* Luminous Capacity Bar Glow */
+.eco-neon-bar {
+  background: linear-gradient(90deg, #16A34A 0%, #4CAF1F 55%, #65EC3B 100%);
+  box-shadow: 0 0 14px rgba(82, 229, 38, 0.58);
+}
+
+.eco-live-dot {
+  animation: ecoNeonPulse 2.4s ease-in-out infinite;
+}
+
+/* Cohesive glass + green neon hover across all operational module panels & primary buttons */
+main .bg-white.border {
+  background-color: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(10px) saturate(130%);
+  -webkit-backdrop-filter: blur(10px) saturate(130%);
+  transition:
+    border-color 220ms ease,
+    box-shadow 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 200ms ease;
+}
+
+main .bg-white.border:hover {
+  border-color: rgba(76, 175, 31, 0.45);
+  box-shadow:
+    0 10px 24px -12px rgba(14, 90, 51, 0.14),
+    0 0 18px -6px rgba(82, 229, 38, 0.24);
+}
+
+main button[class*="bg-[#0E5A33]"] {
+  transition:
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 180ms ease;
+}
+
+main button[class*="bg-[#0E5A33]"]:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow:
+    0 8px 20px -6px rgba(14, 90, 51, 0.45),
+    0 0 18px -3px rgba(82, 229, 38, 0.48);
+}
+
+main button[class*="bg-[#0E5A33]"]:active:not(:disabled) {
+  transform: translateY(0) scale(0.985);
+}
+
+/* ============================================================================
+   Launch Splash — Botanical Leaves Convergence & Luminous Logo Reveal
+   ============================================================================ */
+
+@keyframes ecoLeafConverge {
+  0% {
+    opacity: 0;
+    transform: translate3d(var(--leaf-x), var(--leaf-y), 0) rotate(var(--leaf-rot-start)) scale(0.55);
+  }
+  18% {
+    opacity: 1;
+  }
+  72% {
+    opacity: 0.96;
+    transform: translate3d(calc(var(--leaf-x) * 0.12), calc(var(--leaf-y) * 0.12), 0)
+      rotate(var(--leaf-rot-mid)) scale(1.06);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) rotate(var(--leaf-rot-end)) scale(0.28);
+  }
+}
+
+@keyframes ecoSplashRingBloom {
+  0% {
+    opacity: 0;
+    transform: scale(0.35);
+  }
+  45% {
+    opacity: 0.95;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.65);
+  }
+}
+
+@keyframes ecoSplashLogoBloom {
+  0% {
+    opacity: 0;
+    transform: scale(0.68) translateY(8px);
+    filter: blur(8px) drop-shadow(0 0 0 rgba(82, 229, 38, 0));
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.03) translateY(0);
+    filter: blur(0px) drop-shadow(0 0 34px rgba(82, 229, 38, 0.58));
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+    filter: blur(0px) drop-shadow(0 0 24px rgba(82, 229, 38, 0.4));
+  }
+}
+
+@keyframes ecoSplashAuraBreathe {
+  0%, 100% {
+    opacity: 0.52;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 0.85;
+    transform: scale(1.06);
+  }
+}
+
+.eco-leaf-fly {
+  animation: ecoLeafConverge 1.55s cubic-bezier(0.22, 1, 0.36, 1) var(--leaf-delay, 0ms) both;
+}
+
+.eco-splash-ring {
+  animation: ecoSplashRingBloom 1.25s cubic-bezier(0.16, 1, 0.3, 1) 1.05s both;
+}
+
+.eco-splash-logo {
+  animation: ecoSplashLogoBloom 950ms cubic-bezier(0.22, 1, 0.36, 1) 1.12s both;
+}
+
+.eco-splash-aura {
+  animation: ecoSplashAuraBreathe 2.6s ease-in-out 1.4s infinite;
+}
+
+/* Reduced motion compliance */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Print layout for A6 tickets & 80mm thermal receipts */
+@media print {
+  body {
+    background: #ffffff !important;
+    background-image: none !important;
+    color: #000000 !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .print-only {
+    display: block !important;
+  }
+  @page {
+    margin: 6mm;
+  }
+}
