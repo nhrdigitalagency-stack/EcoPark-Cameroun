@@ -546,7 +546,7 @@ export function VisitorsView({
                     required
                     value={capacityOverrideReason}
                     onChange={(e) => setCapacityOverrideReason(e.target.value)}
-                    placeholder="Ex : Groupe scolaire autorisé par la direction sur zone pavillon"
+                    placeholder="Motif de la dérogation de capacité"
                     className="w-full min-h-[40px] px-3 rounded-[8px] border border-red-300 bg-white text-sm"
                   />
                 </div>
@@ -570,7 +570,7 @@ export function VisitorsView({
                 required
                 value={customerName}
                 onChange={(e) => setCustomerName(e.target.value)}
-                placeholder="Ex : Famille Ndjock"
+                placeholder="Nom du visiteur ou du responsable"
                 className="w-full min-h-[42px] px-3 rounded-[10px] border border-[#E2E8DF] text-sm"
               />
             </div>
@@ -629,7 +629,7 @@ export function VisitorsView({
                 type="email"
                 value={customerEmail}
                 onChange={(e) => setCustomerEmail(e.target.value)}
-                placeholder="client@exemple.cm"
+                placeholder="adresse@domaine.cm"
                 className="w-full min-h-[42px] px-3 rounded-[10px] border border-[#E2E8DF] text-sm"
               />
             </div>
@@ -938,7 +938,7 @@ export function VisitorsView({
                           required
                           value={correctionReason}
                           onChange={(e) => setCorrectionReason(e.target.value)}
-                          placeholder="Ex : Erreur de comptage à la porte sud"
+                          placeholder="Motif de la correction"
                           className="w-full min-h-[40px] px-3 rounded-[10px] border border-[#E2E8DF] bg-white text-sm"
                         />
                       </div>

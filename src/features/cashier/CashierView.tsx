@@ -1043,7 +1043,7 @@ export function CashierView({
                   required
                   value={providerRef}
                   onChange={(e) => setProviderRef(e.target.value)}
-                  placeholder="Ex : MOMO-CM-293841"
+                  placeholder="Référence de transaction opérateur"
                   className="w-full min-h-[44px] px-3 rounded-[10px] border border-[#E2E8DF] font-mono text-sm"
                 />
               </div>
@@ -1059,7 +1059,7 @@ export function CashierView({
               type="text"
               value={payNotes}
               onChange={(e) => setPayNotes(e.target.value)}
-              placeholder="Ex : Règlement partiel groupe, billet remis au chauffeur…"
+              placeholder="Note interne sur le règlement (optionnel)"
               className="w-full min-h-[40px] px-3 rounded-[10px] border border-[#E2E8DF] text-sm"
             />
           </div>
@@ -1118,7 +1118,7 @@ export function CashierView({
                 required
                 value={refundReason}
                 onChange={(e) => setRefundReason(e.target.value)}
-                placeholder="Ex : Activité tyrolienne fermée pour cause d’orage…"
+                placeholder="Motif du remboursement"
                 className="w-full px-3 py-2 rounded-[10px] border border-[#E2E8DF] text-sm"
               />
             </div>
@@ -1160,7 +1160,7 @@ export function CashierView({
               required
               value={cancelReason}
               onChange={(e) => setCancelReason(e.target.value)}
-              placeholder="Ex : Erreur de saisie du moyen de règlement…"
+              placeholder="Motif de l’annulation"
               className="w-full px-3 py-2 rounded-[10px] border border-red-300 text-sm"
             />
           </div>

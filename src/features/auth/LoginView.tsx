@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Eye, EyeOff, Lock, Mail, ArrowLeft, CheckCircle2, ShieldCheck, Globe } from 'lucide-react';
+import { Eye, EyeOff, Lock, Mail, ArrowLeft, CheckCircle2, ShieldCheck, Globe, KeyRound } from 'lucide-react';
 import { PWAInstallButton } from '../../components/ui/PWAInstallButton';
 import { LOGIN_HERO_IMAGE_URL, OFFICIAL_LOGO_URL } from '../../data/seed';
 import { useParkStore } from '../../store/ParkStoreContext';
@@ -9,20 +9,55 @@ interface LoginViewProps {
 }
 
 export function LoginView({ onOpenPublicPortal }: LoginViewProps) {
-  const { state, login, requestPasswordReset } = useParkStore();
+  const {
+    state,
+    login,
+    bootstrapAdmin,
+    needsAdminBootstrap,
+    requestPasswordReset,
+  } = useParkStore();
   const [mode, setMode] = useState<'login' | 'forgot' | 'forgot_sent'>('login');
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [resetEmail, setResetEmail] = useState('');
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    const res = login(identifier, password);
-    if (!res.ok) {
-      setError(res.message);
+    setSubmitting(true);
+    try {
+      const res = await login(identifier, password);
+      if (!res.ok) {
+        setError(res.message);
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleBootstrapSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    if (password.length < 10) {
+      setError('Le mot de passe doit contenir au moins 10 caractères.');
+      return;
+    }
+    if (password !== confirmPassword) {
+      setError('Les deux mots de passe ne correspondent pas.');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const res = await bootstrapAdmin(password);
+      if (!res.ok) {
+        setError(res.message);
+      }
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -67,7 +102,7 @@ export function LoginView({ onOpenPublicPortal }: LoginViewProps) {
             </h1>
             <p className="text-sm text-white/85 mt-3 leading-relaxed max-w-md">
               Suivi en temps réel de la capacité du parc, contrôle d’accès par billetterie QR,
-              tenue de caisse sécurisée et continuité hors ligne.
+              tenue de caisse sécurisée et synchronisation multi-postes.
             </p>
             <div className="mt-6 pt-5 border-t border-white/20 flex items-center gap-6 text-xs text-white/80">
               <span>{state.settings.openingHours}</span>
@@ -102,7 +137,15 @@ export function LoginView({ onOpenPublicPortal }: LoginViewProps) {
                   )}
                 </div>
               </div>
-              {mode === 'login' ? (
+              {needsAdminBootstrap ? (
+                <>
+                  <h2 className="text-2xl font-bold text-[#14281D]">Activation Super Administrateur</h2>
+                  <p className="text-sm text-[#5F7367] mt-1">
+                    Définissez le mot de passe initial sécurisé (chiffré côté serveur) pour le compte{' '}
+                    <strong className="font-mono text-[#0E5A33]">admin@ecopark-cameroun.cm</strong>.
+                  </p>
+                </>
+              ) : mode === 'login' ? (
                 <>
                   <h2 className="text-2xl font-bold text-[#14281D]">Connexion espace équipe</h2>
                   <p className="text-sm text-[#5F7367] mt-1">
@@ -119,7 +162,80 @@ export function LoginView({ onOpenPublicPortal }: LoginViewProps) {
               )}
             </div>
 
-            {mode === 'login' && (
+            {needsAdminBootstrap ? (
+              <form onSubmit={handleBootstrapSubmit} className="space-y-4">
+                {error && (
+                  <div
+                    role="alert"
+                    className="p-3.5 rounded-[10px] bg-red-50 border border-red-200 text-sm text-[#DC2626]"
+                  >
+                    {error}
+                  </div>
+                )}
+
+                <div className="p-3.5 rounded-[10px] bg-[#E8F5E0]/70 border border-[#4CAF1F]/30 text-xs text-[#14281D] space-y-1">
+                  <div className="font-semibold flex items-center gap-1.5 text-[#0E5A33]">
+                    <KeyRound className="w-4 h-4" />
+                    <span>Configuration unique de première connexion</span>
+                  </div>
+                  <p className="text-[#5F7367]">
+                    Identifiant : <strong className="font-mono text-[#14281D]">superadmin</strong> · E-mail :{' '}
+                    <strong className="font-mono text-[#14281D]">admin@ecopark-cameroun.cm</strong>
+                  </p>
+                </div>
+
+                <div>
+                  <label htmlFor="boot-pwd" className="block text-sm font-medium text-[#14281D] mb-1.5">
+                    Nouveau mot de passe Super Administrateur (min. 10 caractères)
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-[#5F7367] absolute left-3.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
+                    <input
+                      id="boot-pwd"
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      minLength={10}
+                      autoComplete="new-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      className="w-full min-h-[44px] pl-10 pr-11 py-2.5 rounded-[10px] border border-[#E2E8DF] bg-white text-sm text-[#14281D] focus:border-[#0E5A33]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((v) => !v)}
+                      aria-label={showPassword ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 min-h-[36px] min-w-[36px] flex items-center justify-center text-[#5F7367] hover:text-[#14281D] cursor-pointer"
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label htmlFor="boot-pwd-confirm" className="block text-sm font-medium text-[#14281D] mb-1.5">
+                    Confirmer le mot de passe
+                  </label>
+                  <input
+                    id="boot-pwd-confirm"
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={10}
+                    autoComplete="new-password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    className="w-full min-h-[44px] px-3.5 py-2.5 rounded-[10px] border border-[#E2E8DF] bg-white text-sm text-[#14281D] focus:border-[#0E5A33]"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="w-full min-h-[46px] rounded-[10px] eco-neon-btn disabled:opacity-50 text-white text-sm font-semibold cursor-pointer mt-2"
+                >
+                  {submitting ? 'Activation sécurisée…' : 'Activer et accéder à la plateforme'}
+                </button>
+              </form>
+            ) : mode === 'login' ? (
               <form onSubmit={handleSubmit} className="space-y-4">
                 {error && (
                   <div
@@ -189,14 +305,15 @@ export function LoginView({ onOpenPublicPortal }: LoginViewProps) {
 
                 <button
                   type="submit"
-                  className="w-full min-h-[46px] rounded-[10px] eco-neon-btn text-white text-sm font-semibold cursor-pointer mt-2"
+                  disabled={submitting}
+                  className="w-full min-h-[46px] rounded-[10px] eco-neon-btn disabled:opacity-50 text-white text-sm font-semibold cursor-pointer mt-2"
                 >
-                  Se connecter
+                  {submitting ? 'Vérification sécurisée…' : 'Se connecter'}
                 </button>
               </form>
-            )}
+            ) : null}
 
-            {mode === 'forgot' && (
+            {!needsAdminBootstrap && mode === 'forgot' && (
               <form onSubmit={handleForgotSubmit} className="space-y-4">
                 {error && (
                   <div
@@ -237,7 +354,7 @@ export function LoginView({ onOpenPublicPortal }: LoginViewProps) {
               </form>
             )}
 
-            {mode === 'forgot_sent' && (
+            {!needsAdminBootstrap && mode === 'forgot_sent' && (
               <div className="space-y-4">
                 <div className="p-4 rounded-[10px] bg-[#E8F5E0] border border-[#4CAF1F]/30 text-sm text-[#14281D] flex items-start gap-3">
                   <CheckCircle2 className="w-5 h-5 text-[#0E5A33] shrink-0 mt-0.5" />
@@ -266,7 +383,7 @@ export function LoginView({ onOpenPublicPortal }: LoginViewProps) {
               <div className="flex items-start gap-2.5 text-xs text-[#5F7367]">
                 <ShieldCheck className="w-4 h-4 text-[#0E5A33] shrink-0 mt-0.5" aria-hidden="true" />
                 <p className="leading-relaxed">
-                  Accès strictement personnel et journalisé. Les comptes collaborateurs (Accueil, Contrôle, Caisse, Responsable) sont créés et gérés par le Super Administrateur dans <strong>Utilisateurs & Rôles</strong>.
+                  Authentification sécurisée par hachage serveur (scrypt) et session journalisée. Les comptes collaborateurs (Accueil, Contrôle, Caisse, Responsable) sont créés et gérés par le Super Administrateur dans <strong>Utilisateurs & Rôles</strong>.
                 </p>
               </div>
             </div>

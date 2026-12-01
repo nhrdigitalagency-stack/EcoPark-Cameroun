@@ -16,6 +16,7 @@ import {
   exportToCsv,
   exportToExcel,
   PAYMENT_METHOD_LABELS,
+  SERVICE_CATEGORY_LABELS,
   VISIT_TYPE_LABELS,
 } from '../../lib/exports';
 import {
@@ -28,15 +29,17 @@ import {
 import { PERMISSIONS } from '../../lib/permissions';
 import { useParkStore } from '../../store/ParkStoreContext';
 
-type ReportTab = 'recettes' | 'frequentation' | 'reservations' | 'journalier' | 'caisse';
+type ReportTab = 'recettes' | 'prestations' | 'frequentation' | 'reservations' | 'journalier' | 'caisse';
 
 export function ReportsView() {
   const {
     state,
     currentUser,
     isOffline,
+    authFetch,
     currentPresentCount,
     getVisitPresentCount,
+    getVisitFinancials,
     getReservationFinancials,
     recordAuditExport,
   } = useParkStore();
@@ -53,6 +56,7 @@ export function ReportsView() {
   const [dateTo, setDateTo] = useState(today);
   const [agentFilter, setAgentFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [serviceFilter, setServiceFilter] = useState('all');
   const [archivingR2, setArchivingR2] = useState(false);
 
   const canExportClients = PERMISSIONS.canExportClientData(currentUser);
@@ -136,6 +140,93 @@ export function ReportsView() {
     const balanceDue = Math.max(0, expectedTotal - netCollected);
     return { expectedTotal, netCollected, deposits, refunded, balanceDue, byMethod };
   }, [filteredVisits, filteredReservations, filteredPayments]);
+
+  // Revenue breakdown by Prestation / Service (Section 3.8 of Cahier des charges)
+  const prestationBreakdown = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        serviceId: string;
+        code: string;
+        name: string;
+        category: string;
+        quantity: number;
+        dossiers: number;
+        expectedAmount: number;
+        collectedAmount: number;
+      }
+    >();
+
+    const serviceById = new Map(state.services.map((s) => [s.id, s]));
+
+    const addLine = (
+      serviceId: string,
+      serviceName: string,
+      quantity: number,
+      lineTotal: number,
+      collectedRatio: number
+    ) => {
+      if (serviceFilter !== 'all' && serviceId !== serviceFilter) return;
+      const catalog = serviceById.get(serviceId);
+      const key = serviceId || serviceName;
+      const existing = map.get(key) ?? {
+        serviceId: key,
+        code: catalog?.code ?? 'AUTRE',
+        name: catalog?.name ?? serviceName,
+        category: catalog ? SERVICE_CATEGORY_LABELS[catalog.category] : 'Prestation',
+        quantity: 0,
+        dossiers: 0,
+        expectedAmount: 0,
+        collectedAmount: 0,
+      };
+      existing.quantity += quantity;
+      existing.dossiers += 1;
+      existing.expectedAmount += lineTotal;
+      existing.collectedAmount += Math.round(lineTotal * collectedRatio);
+      map.set(key, existing);
+    };
+
+    for (const v of filteredVisits) {
+      if (v.status === 'annulee') continue;
+      const fin = getVisitFinancials(v.id);
+      const ratio = fin.expected > 0 ? Math.min(1, fin.paidNet / fin.expected) : 0;
+      for (const item of v.items) {
+        addLine(item.serviceId, item.serviceName, item.quantity, item.lineTotal, ratio);
+      }
+    }
+
+    for (const r of filteredReservations) {
+      if (r.linkedVisitId || ['annulee', 'non_honoree'].includes(r.status)) continue;
+      const fin = getReservationFinancials(r.id);
+      const ratio = fin.expected > 0 ? Math.min(1, fin.paidNet / fin.expected) : 0;
+      for (const item of r.items) {
+        addLine(item.serviceId, item.serviceName, item.quantity, item.lineTotal, ratio);
+      }
+    }
+
+    for (const p of filteredPayments) {
+      if (p.status !== 'valide' || p.visitId || p.reservationId || !p.serviceId) continue;
+      const sign = p.kind === 'encaissement' ? 1 : -1;
+      const catalog = serviceById.get(p.serviceId);
+      addLine(
+        p.serviceId,
+        catalog?.name ?? p.linkedLabel,
+        sign > 0 ? 1 : 0,
+        sign * p.amount,
+        1
+      );
+    }
+
+    return Array.from(map.values()).sort((a, b) => b.collectedAmount - a.collectedAmount);
+  }, [
+    state.services,
+    filteredVisits,
+    filteredReservations,
+    filteredPayments,
+    serviceFilter,
+    getVisitFinancials,
+    getReservationFinancials,
+  ]);
 
   // Build reusable datasets for Visiteurs, Ventes, Réservations, Caisse, Synthèse
   const datasets = useMemo(() => {
@@ -230,8 +321,24 @@ export function ReportsView() {
       ],
     };
 
+    const prestations = {
+      title: 'Recettes et volumes par prestation',
+      headers: ['Code', 'Prestation', 'Catégorie', 'Qté vendue', 'Dossiers', 'Montant prévu', 'Encaissé net estimé', 'Solde dû'],
+      rows: prestationBreakdown.map((item) => [
+        item.code,
+        item.name,
+        item.category,
+        item.quantity,
+        item.dossiers,
+        formatCurrency(item.expectedAmount, currency),
+        formatCurrency(item.collectedAmount, currency),
+        formatCurrency(Math.max(0, item.expectedAmount - item.collectedAmount), currency),
+      ]),
+    };
+
     return {
       recettes: ventes,
+      prestations,
       frequentation: visiteurs,
       reservations,
       caisse,
@@ -242,6 +349,7 @@ export function ReportsView() {
     filteredVisits,
     filteredReservations,
     filteredSessions,
+    prestationBreakdown,
     state.movements,
     currentPresentCount,
     financialTotals,
@@ -260,6 +368,12 @@ export function ReportsView() {
       return Object.entries(financialTotals.byMethod).map(([m, val]) => ({
         name: PAYMENT_METHOD_LABELS[m] || m,
         valeur: Math.max(0, val),
+      }));
+    }
+    if (tab === 'prestations') {
+      return prestationBreakdown.slice(0, 10).map((item) => ({
+        name: item.name.length > 18 ? `${item.name.slice(0, 18)}…` : item.name,
+        valeur: Math.max(0, item.collectedAmount),
       }));
     }
     if (tab === 'frequentation') {
@@ -281,7 +395,7 @@ export function ReportsView() {
       name: s.ref,
       valeur: s.countedCash ?? s.openingFloat,
     }));
-  }, [tab, financialTotals.byMethod, filteredVisits, filteredReservations, filteredSessions]);
+  }, [tab, financialTotals.byMethod, prestationBreakdown, filteredVisits, filteredReservations, filteredSessions]);
 
   const filtersSummary = `${formatDateOnly(dateFrom, tz)} au ${formatDateOnly(dateTo, tz)} · Statut : ${
     statusFilter === 'all' ? 'Tous' : statusFilter
@@ -366,13 +480,18 @@ export function ReportsView() {
           rows: datasets.recettes.rows,
         },
         {
+          heading: 'Recettes par prestation',
+          headers: datasets.prestations.headers,
+          rows: datasets.prestations.rows,
+        },
+        {
           heading: 'Réservations',
           headers: datasets.reservations.headers,
           rows: datasets.reservations.rows,
         },
       ],
     });
-    recordAuditExport('Rapport d’activité complet (Visiteurs + Ventes + Réservations)', 'PDF', filtersSummary);
+    recordAuditExport('Rapport d’activité complet (Visiteurs + Ventes + Prestations + Réservations)', 'PDF', filtersSummary);
     toast.success('Rapport d’activité complet (PDF) téléchargé et journalisé.');
   };
 
@@ -400,7 +519,7 @@ export function ReportsView() {
       ];
       const csvContent = `\uFEFF${csvLines.join('\n')}`;
       const contentBase64 = btoa(unescape(encodeURIComponent(csvContent)));
-      const resp = await fetch('/api/storage/archive', {
+      const resp = await authFetch('/api/storage/archive', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -566,6 +685,7 @@ export function ReportsView() {
             {(
               [
                 ['recettes', 'Ventes & Recettes'],
+                ['prestations', 'Par prestation'],
                 ['frequentation', 'Visiteurs'],
                 ['reservations', 'Réservations'],
                 ['journalier', 'Synthèse'],
@@ -671,7 +791,22 @@ export function ReportsView() {
               </option>
             ))}
           </select>
-          {tab !== 'journalier' && (
+          {tab === 'prestations' && (
+            <select
+              aria-label="Filtrer par prestation"
+              value={serviceFilter}
+              onChange={(e) => setServiceFilter(e.target.value)}
+              className="min-h-[38px] px-3 rounded-[8px] border border-[#E2E8DF] text-xs bg-white"
+            >
+              <option value="all">Toutes les prestations</option>
+              {state.services.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.code} — {s.name}
+                </option>
+              ))}
+            </select>
+          )}
+          {tab !== 'journalier' && tab !== 'prestations' && (
             <select
               aria-label="Filtrer par statut"
               value={statusFilter}
@@ -728,7 +863,7 @@ export function ReportsView() {
                 <YAxis tick={{ fontSize: 11, fill: '#5F7367' }} axisLine={false} tickLine={false} />
                 <Tooltip
                   formatter={(val: unknown) =>
-                    tab === 'recettes' || tab === 'journalier' || tab === 'caisse'
+                    tab === 'recettes' || tab === 'prestations' || tab === 'journalier' || tab === 'caisse'
                       ? formatCurrency(Number(val ?? 0), currency)
                       : String(val ?? 0)
                   }

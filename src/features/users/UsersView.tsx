@@ -45,6 +45,8 @@ export function UsersView() {
   const [editRoles, setEditRoles] = useState<AppRole[]>([]);
   const [editActive, setEditActive] = useState(true);
   const [resetPwd, setResetPwd] = useState('');
+  const [creating, setCreating] = useState(false);
+  const [resettingPwd, setResettingPwd] = useState(false);
 
   const toggleRole = (list: AppRole[], role: AppRole, setter: (r: AppRole[]) => void) => {
     if (list.includes(role)) {
@@ -54,21 +56,26 @@ export function UsersView() {
     }
   };
 
-  const handleCreate = (e: React.FormEvent) => {
+  const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = createStaffUser({ fullName, username, email, phone, password, roles });
-    if (!res.ok) {
-      toast.error(res.message);
-      return;
+    setCreating(true);
+    try {
+      const res = await createStaffUser({ fullName, username, email, phone, password, roles });
+      if (!res.ok) {
+        toast.error(res.message);
+        return;
+      }
+      toast.success(res.message);
+      setCreateOpen(false);
+      setFullName('');
+      setUsername('');
+      setEmail('');
+      setPhone('');
+      setPassword('');
+      setRoles(['reception']);
+    } finally {
+      setCreating(false);
     }
-    toast.success(res.message);
-    setCreateOpen(false);
-    setFullName('');
-    setUsername('');
-    setEmail('');
-    setPhone('');
-    setPassword('');
-    setRoles(['reception']);
   };
 
   const openEdit = (u: StaffUser) => {
@@ -315,9 +322,10 @@ export function UsersView() {
             </button>
             <button
               type="submit"
-              className="min-h-[42px] px-5 rounded-[10px] bg-[#0E5A33] text-white text-sm font-semibold cursor-pointer"
+              disabled={creating}
+              className="min-h-[42px] px-5 rounded-[10px] bg-[#0E5A33] disabled:opacity-50 text-white text-sm font-semibold cursor-pointer"
             >
-              Créer le compte
+              {creating ? 'Création…' : 'Créer le compte'}
             </button>
           </div>
         </form>
@@ -404,18 +412,23 @@ export function UsersView() {
                 />
                 <button
                   type="button"
-                  disabled={resetPwd.length < 10}
-                  onClick={() => {
-                    const res = resetStaffPassword(editUser.id, resetPwd);
-                    if (!res.ok) toast.error(res.message);
-                    else {
-                      toast.success(res.message);
-                      setResetPwd('');
+                  disabled={resetPwd.length < 10 || resettingPwd}
+                  onClick={async () => {
+                    setResettingPwd(true);
+                    try {
+                      const res = await resetStaffPassword(editUser.id, resetPwd);
+                      if (!res.ok) toast.error(res.message);
+                      else {
+                        toast.success(res.message);
+                        setResetPwd('');
+                      }
+                    } finally {
+                      setResettingPwd(false);
                     }
                   }}
                   className="min-h-[38px] px-3 rounded-[8px] border border-[#0E5A33] text-[#0E5A33] hover:bg-[#E8F5E0] disabled:opacity-40 text-xs font-semibold cursor-pointer whitespace-nowrap"
                 >
-                  Réinitialiser
+                  {resettingPwd ? 'Chiffrement…' : 'Réinitialiser'}
                 </button>
               </div>
             </div>
@@ -447,6 +460,7 @@ export function ProfileView() {
   const [fullName, setFullName] = useState(currentUser?.fullName ?? '');
   const [phone, setPhone] = useState(currentUser?.phone ?? '');
   const [newPassword, setNewPassword] = useState('');
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (currentUser) {
@@ -457,15 +471,20 @@ export function ProfileView() {
 
   if (!currentUser) return null;
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = updateOwnProfile(fullName, phone, newPassword || undefined);
-    if (!res.ok) {
-      toast.error(res.message);
-      return;
+    setSaving(true);
+    try {
+      const res = await updateOwnProfile(fullName, phone, newPassword || undefined);
+      if (!res.ok) {
+        toast.error(res.message);
+        return;
+      }
+      toast.success(res.message);
+      setNewPassword('');
+    } finally {
+      setSaving(false);
     }
-    toast.success(res.message);
-    setNewPassword('');
   };
 
   return (
@@ -531,9 +550,10 @@ export function ProfileView() {
         <div className="flex justify-end pt-2">
           <button
             type="submit"
-            className="min-h-[42px] px-5 rounded-[10px] bg-[#0E5A33] hover:bg-[#0A3F25] text-white text-sm font-semibold cursor-pointer"
+            disabled={saving}
+            className="min-h-[42px] px-5 rounded-[10px] bg-[#0E5A33] hover:bg-[#0A3F25] disabled:opacity-50 text-white text-sm font-semibold cursor-pointer"
           >
-            Mettre à jour mon profil
+            {saving ? 'Enregistrement…' : 'Mettre à jour mon profil'}
           </button>
         </div>
       </form>

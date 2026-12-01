@@ -534,7 +534,7 @@ export function ReservationsView({
                 required
                 value={customerName}
                 onChange={(e) => setCustomerName(e.target.value)}
-                placeholder="Ex : École Internationale"
+                placeholder="Nom du client ou de l’organisation"
                 className="w-full min-h-[42px] px-3 rounded-[10px] border border-[#E2E8DF] text-sm"
               />
             </div>
@@ -708,7 +708,7 @@ export function ReservationsView({
                 type="email"
                 value={customerEmail}
                 onChange={(e) => setCustomerEmail(e.target.value)}
-                placeholder="client@exemple.cm"
+                placeholder="adresse@domaine.cm"
                 className="w-full min-h-[42px] px-3 rounded-[10px] border border-[#E2E8DF] text-sm"
               />
             </div>

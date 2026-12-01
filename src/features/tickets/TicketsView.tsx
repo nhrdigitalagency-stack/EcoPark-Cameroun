@@ -433,7 +433,7 @@ export function TicketsView({ initialOpenModal, initialSearch, onClearInitial }:
                       type="text"
                       value={scanInput}
                       onChange={(e) => setScanInput(e.target.value)}
-                      placeholder="Ex : TKT-2026-00002 ou scanner le QR code…"
+                      placeholder="Référence TKT-… ou scan du QR code"
                       className="flex-1 min-h-[46px] px-3.5 rounded-[10px] border border-[#E2E8DF] font-mono text-sm"
                     />
                     <button
@@ -651,7 +651,7 @@ export function TicketsView({ initialOpenModal, initialSearch, onClearInitial }:
               required
               value={holderLabel}
               onChange={(e) => setHolderLabel(e.target.value)}
-              placeholder="Ex : Groupe Lycée Leclerc"
+              placeholder="Nom du titulaire ou du groupe"
               className="w-full min-h-[42px] px-3 rounded-[10px] border border-[#E2E8DF] text-sm"
             />
           </div>

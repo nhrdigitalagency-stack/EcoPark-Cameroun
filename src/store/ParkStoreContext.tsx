@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { createInitialSeedState, type ParkStateSnapshot } from '../data/seed';
 import {
   formatCurrency,
@@ -17,6 +17,7 @@ import {
   idbSaveState,
 } from '../lib/indexedDb';
 import { PERMISSIONS } from '../lib/permissions';
+import { mergeParkSnapshots, sanitizeSnapshotForClient } from '../lib/snapshotMerge';
 import type {
   ActionResult,
   AppRole,
@@ -45,11 +46,10 @@ import type {
   VisitType,
 } from '../types/ecopark';
 
-const STORAGE_KEY = 'ecopark_cm_state_v4_prod';
-const OUTBOX_KEY = 'ecopark_cm_outbox_v4_prod';
-const SCANS_KEY = 'ecopark_cm_scans_v4_prod';
-const SESSION_USER_KEY = 'ecopark_cm_current_user_v4_prod';
-const CHANNEL_NAME = 'ecopark_cm_realtime_v4_prod';
+const STORAGE_KEY = 'ecopark_cm_state_v5_prod';
+const OUTBOX_KEY = 'ecopark_cm_outbox_v5_prod';
+const SCANS_KEY = 'ecopark_cm_scans_v5_prod';
+const CHANNEL_NAME = 'ecopark_cm_realtime_v5_prod';
 
 export interface EntityFinancials {
   expected: number;
@@ -236,11 +236,19 @@ interface ParkStoreContextValue {
   activeUserCashSession: CashSession | null;
   unreadNotificationsCount: number;
   userNotifications: ParkNotification[];
-  // Auth
-  login: (identifier: string, password: string) => ActionResult<StaffUser>;
+  // Auth & Security (Server-verified scrypt + in-memory Bearer token)
+  authToken: string | null;
+  needsAdminBootstrap: boolean;
+  authStatusChecked: boolean;
+  cloudSyncStatus: 'idle' | 'syncing' | 'synced' | 'offline' | 'error';
+  cloudRevision: number;
+  lastCloudSyncAt: string | null;
+  authFetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+  bootstrapAdmin: (password: string, fullName?: string) => Promise<ActionResult<StaffUser>>;
+  login: (identifier: string, password: string) => Promise<ActionResult<StaffUser>>;
   logout: () => void;
   requestPasswordReset: (email: string) => ActionResult;
-  updateOwnProfile: (fullName: string, phone: string, newPassword?: string) => ActionResult;
+  updateOwnProfile: (fullName: string, phone: string, newPassword?: string) => Promise<ActionResult>;
   // Visitors & Movements
   registerEntry: (input: RegisterEntryInput) => ActionResult<{ visit: Visit; ticket?: Ticket }>;
   registerExit: (visitId: string, persons: number) => ActionResult;
@@ -300,12 +308,12 @@ interface ParkStoreContextValue {
     phone: string;
     password: string;
     roles: AppRole[];
-  }) => ActionResult<StaffUser>;
+  }) => Promise<ActionResult<StaffUser>>;
   updateStaffUser: (
     userId: string,
     updates: { fullName: string; phone: string; roles: AppRole[]; isActive: boolean }
   ) => ActionResult;
-  resetStaffPassword: (userId: string, newPassword: string) => ActionResult;
+  resetStaffPassword: (userId: string, newPassword: string) => Promise<ActionResult>;
   // Settings & Services
   updateSettings: (updates: Partial<ParkSettings>) => ActionResult;
   createService: (input: {
@@ -348,12 +356,13 @@ interface ParkStoreContextValue {
     status: LodgeBooking['status']
   ) => ActionResult;
   replaceStateFromCloud: (snapshot: ParkStateSnapshot) => ActionResult;
+  syncWithCloudNow: (mode?: 'merge' | 'pull') => Promise<ActionResult>;
   // Sync
   syncOutbox: () => { synced: number; conflicts: number };
   retrySyncOp: (clientOpId: string) => ActionResult;
   forceSyncOp: (clientOpId: string, reason: string) => ActionResult;
   abandonSyncOp: (clientOpId: string, reason: string) => ActionResult;
-  resetDemoData: () => void;
+  resetLocalData: () => Promise<ActionResult>;
 }
 
 const ParkStoreContext = createContext<ParkStoreContextValue | null>(null);
@@ -368,16 +377,18 @@ function normalizeSnapshot(parsed: ParkStateSnapshot): ParkStateSnapshot {
   if (!mergedSettings.logoUrl || mergedSettings.logoUrl === legacyLogo) {
     mergedSettings.logoUrl = seed.settings.logoUrl;
   }
-  return {
+  return sanitizeSnapshotForClient({
     ...seed,
     ...parsed,
-    version: 4,
+    version: 5,
+    syncRevision: parsed.syncRevision ?? 0,
+    updatedAt: parsed.updatedAt ?? new Date().toISOString(),
     settings: mergedSettings,
     counters: { ...seed.counters, ...(parsed.counters ?? {}) },
     spaceBookings: Array.isArray(parsed.spaceBookings) ? parsed.spaceBookings : [],
     lodges: Array.isArray(parsed.lodges) ? parsed.lodges : [],
     lodgeBookings: Array.isArray(parsed.lodgeBookings) ? parsed.lodgeBookings : [],
-  };
+  });
 }
 
 function loadPersistedState(): ParkStateSnapshot {
@@ -385,7 +396,7 @@ function loadPersistedState(): ParkStateSnapshot {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as ParkStateSnapshot;
-      if (parsed && (parsed.version ?? 0) >= 4 && parsed.settings && Array.isArray(parsed.users)) {
+      if (parsed && (parsed.version ?? 0) >= 5 && parsed.settings && Array.isArray(parsed.users)) {
         return normalizeSnapshot(parsed);
       }
     }
@@ -425,13 +436,27 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
   );
   const [simulatedOffline, setSimulatedOffline] = useState<boolean>(false);
 
-  const [currentUserId, setCurrentUserId] = useState<string | null>(() => {
-    try {
-      return localStorage.getItem(SESSION_USER_KEY);
-    } catch {
-      return null;
-    }
-  });
+  // Strictly in-memory session state (Bearer token & user ID are never persisted in localStorage)
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const authTokenRef = useRef<string | null>(null);
+  const [needsAdminBootstrap, setNeedsAdminBootstrap] = useState<boolean>(false);
+  const [authStatusChecked, setAuthStatusChecked] = useState<boolean>(false);
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'offline' | 'error'>('idle');
+  const [cloudRevision, setCloudRevision] = useState<number>(() => state.syncRevision ?? 0);
+  const [lastCloudSyncAt, setLastCloudSyncAt] = useState<string | null>(null);
+
+  const stateRef = useRef<ParkStateSnapshot>(state);
+  const suppressCloudPushRef = useRef<boolean>(true);
+  const cloudSyncInFlightRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    stateRef.current = state;
+  }, [state]);
+
+  useEffect(() => {
+    authTokenRef.current = authToken;
+  }, [authToken]);
 
   const isOffline = browserOffline || simulatedOffline;
 
@@ -440,7 +465,36 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
     [state.users, currentUserId]
   );
 
-  // Hydrate from IndexedDB on initial mount only if version >= 4 (ignores legacy demo caches)
+  // Check whether first-run Super Admin password setup is required on server
+  useEffect(() => {
+    let active = true;
+    fetch('/api/auth/status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { needsAdminBootstrap?: boolean } | null) => {
+        if (active && data) {
+          setNeedsAdminBootstrap(Boolean(data.needsAdminBootstrap));
+        }
+      })
+      .catch(() => {
+        // Offline at boot: standard login state
+      })
+      .finally(() => {
+        if (active) setAuthStatusChecked(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const authFetch = useCallback(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const headers = new Headers(init?.headers ?? {});
+    if (authTokenRef.current && !headers.has('Authorization')) {
+      headers.set('Authorization', `Bearer ${authTokenRef.current}`);
+    }
+    return fetch(input, { ...init, headers });
+  }, []);
+
+  // Hydrate from IndexedDB on initial mount only if version >= 5
   useEffect(() => {
     let active = true;
     (async () => {
@@ -450,10 +504,11 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
         if (
           active &&
           fromIdb &&
-          (fromIdb.version ?? 0) >= 4 &&
+          (fromIdb.version ?? 0) >= 5 &&
           fromIdb.settings &&
           Array.isArray(fromIdb.users)
         ) {
+          suppressCloudPushRef.current = true;
           setState(normalizeSnapshot(fromIdb));
         }
       }
@@ -468,19 +523,20 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Persist state to localStorage + IndexedDB & broadcast to other tabs
+  // Persist sanitized state to localStorage + IndexedDB & broadcast to other tabs
   useEffect(() => {
+    const clean = sanitizeSnapshotForClient(state);
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(clean));
       if (typeof BroadcastChannel !== 'undefined') {
         const ch = new BroadcastChannel(CHANNEL_NAME);
-        ch.postMessage({ type: 'STATE_SYNC', state });
+        ch.postMessage({ type: 'STATE_SYNC', state: clean });
         ch.close();
       }
     } catch {
       // ignore storage quota errors
     }
-    void idbSaveState(state);
+    void idbSaveState(clean);
   }, [state]);
 
   useEffect(() => {
@@ -708,60 +764,180 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
     return formatRef(prefix, next);
   };
 
-  // --- AUTH ---
-  const login = useCallback(
-    (identifier: string, password: string): ActionResult<StaffUser> => {
-      const normalized = identifier.trim().toLowerCase();
-      const found = state.users.find(
-        (u) => u.email.toLowerCase() === normalized || u.username.toLowerCase() === normalized
-      );
-      if (!found || found.passwordHash !== password) {
+  // --- AUTH (Server-side scrypt verification + in-memory Bearer token) ---
+  const bootstrapAdmin = useCallback(
+    async (password: string, fullName?: string): Promise<ActionResult<StaffUser>> => {
+      if (isOffline) {
+        return { ok: false, message: 'Une connexion réseau est requise pour activer le Super Administrateur.' };
+      }
+      if (password.length < 10) {
+        return { ok: false, message: 'Le mot de passe doit contenir au moins 10 caractères.' };
+      }
+      try {
+        const resp = await fetch('/api/auth/bootstrap', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password, fullName }),
+        });
+        const json = (await resp.json()) as {
+          ok?: boolean;
+          message?: string;
+          token?: string;
+          user?: StaffUser;
+          snapshot?: ParkStateSnapshot | null;
+        };
+        if (!resp.ok || !json.ok || !json.token || !json.user) {
+          return { ok: false, message: json.message || 'Activation impossible.' };
+        }
+
+        const adminUser = json.user;
+        authTokenRef.current = json.token;
+        setAuthToken(json.token);
+        setNeedsAdminBootstrap(false);
+
+        const now = new Date().toISOString();
         setState((prev) => {
-          const next = { ...prev };
+          const base = json.snapshot
+            ? normalizeSnapshot(mergeParkSnapshots(normalizeSnapshot(json.snapshot), prev))
+            : prev;
+          const exists = base.users.some((u) => u.id === adminUser.id);
+          const users = exists
+            ? base.users.map((u) => (u.id === adminUser.id ? { ...u, ...adminUser, passwordHash: '' } : u))
+            : [...base.users, { ...adminUser, passwordHash: '' }];
+          const next: ParkStateSnapshot = {
+            ...base,
+            updatedAt: now,
+            users,
+            auditLogs: [...base.auditLogs],
+          };
           appendAudit(
             next,
-            found ?? null,
-            'LOGIN_FAILED',
+            adminUser,
+            'ADMIN_BOOTSTRAP',
             'auth',
-            normalized,
-            'refuse',
-            'Identifiant ou mot de passe incorrect'
+            adminUser.id,
+            'succes',
+            'Activation initiale du Super Administrateur avec hachage serveur (scrypt)'
           );
           return next;
         });
-        return { ok: false, code: 'INVALID_CREDENTIALS', message: 'Identifiant ou mot de passe incorrect.' };
+
+        setCurrentUserId(adminUser.id);
+        return { ok: true, message: json.message || 'Super Administrateur activé.', data: adminUser };
+      } catch {
+        return { ok: false, message: 'Serveur d’authentification inaccessible.' };
       }
-      if (!found.isActive) {
+    },
+    [isOffline]
+  );
+
+  const login = useCallback(
+    async (identifier: string, password: string): Promise<ActionResult<StaffUser>> => {
+      const normalized = identifier.trim().toLowerCase();
+      if (!normalized || !password) {
+        return { ok: false, message: 'Identifiant et mot de passe obligatoires.' };
+      }
+      if (isOffline) {
         return {
           ok: false,
-          code: 'ACCOUNT_DISABLED',
-          message: 'Ce compte est désactivé. Contactez un administrateur.',
+          code: 'OFFLINE_AUTH',
+          message:
+            'Connexion initiale requise en ligne pour vérifier le mot de passe sur le serveur sécurisé.',
         };
       }
-      const now = new Date().toISOString();
-      setState((prev) => {
-        const next: ParkStateSnapshot = {
-          ...prev,
-          users: prev.users.map((u) => (u.id === found.id ? { ...u, lastSignInAt: now } : u)),
-        };
-        appendAudit(next, found, 'LOGIN', 'auth', found.id, 'succes', `Connexion de ${found.fullName}`);
-        return next;
-      });
-      setCurrentUserId(found.id);
       try {
-        localStorage.setItem(SESSION_USER_KEY, found.id);
+        const resp = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ identifier: normalized, password }),
+        });
+        const json = (await resp.json()) as {
+          ok?: boolean;
+          message?: string;
+          token?: string;
+          user?: StaffUser;
+          snapshot?: ParkStateSnapshot | null;
+        };
+
+        if (!resp.ok || !json.ok || !json.token || !json.user) {
+          setState((prev) => {
+            const next = { ...prev, auditLogs: [...prev.auditLogs] };
+            const foundLocal = prev.users.find(
+              (u) => u.email.toLowerCase() === normalized || u.username.toLowerCase() === normalized
+            );
+            appendAudit(
+              next,
+              foundLocal ?? null,
+              'LOGIN_FAILED',
+              'auth',
+              normalized,
+              'refuse',
+              json.message || 'Identifiant ou mot de passe incorrect'
+            );
+            return next;
+          });
+          return {
+            ok: false,
+            code: 'INVALID_CREDENTIALS',
+            message: json.message || 'Identifiant ou mot de passe incorrect.',
+          };
+        }
+
+        const authedUser = json.user;
+        authTokenRef.current = json.token;
+        setAuthToken(json.token);
+        setNeedsAdminBootstrap(false);
+
+        const now = new Date().toISOString();
+        setState((prev) => {
+          const mergedBase = json.snapshot
+            ? normalizeSnapshot(mergeParkSnapshots(normalizeSnapshot(json.snapshot), prev))
+            : prev;
+          const exists = mergedBase.users.some((u) => u.id === authedUser.id);
+          const users = exists
+            ? mergedBase.users.map((u) =>
+                u.id === authedUser.id ? { ...u, ...authedUser, passwordHash: '', lastSignInAt: now } : u
+              )
+            : [...mergedBase.users, { ...authedUser, passwordHash: '', lastSignInAt: now }];
+          const next: ParkStateSnapshot = {
+            ...mergedBase,
+            updatedAt: now,
+            users,
+            auditLogs: [...mergedBase.auditLogs],
+          };
+          appendAudit(next, authedUser, 'LOGIN', 'auth', authedUser.id, 'succes', `Connexion sécurisée de ${authedUser.fullName}`);
+          return next;
+        });
+
+        if (json.snapshot?.syncRevision) {
+          setCloudRevision(json.snapshot.syncRevision);
+        }
+        setLastCloudSyncAt(now);
+        setCloudSyncStatus('synced');
+        setCurrentUserId(authedUser.id);
+        return { ok: true, message: `Bienvenue, ${authedUser.fullName}.`, data: authedUser };
       } catch {
-        // ignore
+        return {
+          ok: false,
+          code: 'SERVER_UNREACHABLE',
+          message: 'Impossible de joindre le serveur d’authentification.',
+        };
       }
-      return { ok: true, message: `Bienvenue, ${found.fullName}.`, data: found };
     },
-    [state.users]
+    [isOffline]
   );
 
   const logout = useCallback(() => {
+    const activeToken = authTokenRef.current;
+    if (activeToken) {
+      void fetch('/api/auth/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${activeToken}` },
+      }).catch(() => undefined);
+    }
     if (currentUser) {
       setState((prev) => {
-        const next = { ...prev };
+        const next = { ...prev, auditLogs: [...prev.auditLogs] };
         appendAudit(
           next,
           currentUser,
@@ -774,12 +950,10 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
         return next;
       });
     }
+    authTokenRef.current = null;
+    setAuthToken(null);
     setCurrentUserId(null);
-    try {
-      localStorage.removeItem(SESSION_USER_KEY);
-    } catch {
-      // ignore
-    }
+    setCloudSyncStatus('idle');
   }, [currentUser]);
 
   const requestPasswordReset = useCallback(
@@ -829,28 +1003,54 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
   );
 
   const updateOwnProfile = useCallback(
-    (fullName: string, phone: string, newPassword?: string): ActionResult => {
+    async (fullName: string, phone: string, newPassword?: string): Promise<ActionResult> => {
       if (!currentUser) return { ok: false, message: 'Session expirée.' };
       if (!fullName.trim()) return { ok: false, message: 'Le nom complet est obligatoire.' };
-      if (newPassword && newPassword.length < 10) {
-        return {
-          ok: false,
-          message: 'Le mot de passe doit contenir au moins 10 caractères (règle de sécurité).',
-        };
+      if (newPassword) {
+        if (isOffline) {
+          return { ok: false, message: 'Le changement de mot de passe nécessite une connexion réseau.' };
+        }
+        if (newPassword.length < 10) {
+          return {
+            ok: false,
+            message: 'Le mot de passe doit contenir au moins 10 caractères (règle de sécurité).',
+          };
+        }
+        try {
+          const resp = await authFetch('/api/auth/set-password', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              userId: currentUser.id,
+              username: currentUser.username,
+              email: currentUser.email,
+              newPassword,
+            }),
+          });
+          const json = (await resp.json()) as { ok?: boolean; message?: string };
+          if (!resp.ok || !json.ok) {
+            return { ok: false, message: json.message || 'Échec du hachage serveur du mot de passe.' };
+          }
+        } catch {
+          return { ok: false, message: 'Impossible de joindre le serveur pour mettre à jour le mot de passe.' };
+        }
       }
+
       setState((prev) => {
         const next: ParkStateSnapshot = {
           ...prev,
+          updatedAt: new Date().toISOString(),
           users: prev.users.map((u) =>
             u.id === currentUser.id
               ? {
                   ...u,
                   fullName: fullName.trim(),
                   phone: phone.trim(),
-                  passwordHash: newPassword ? newPassword : u.passwordHash,
+                  passwordHash: '',
                 }
               : u
           ),
+          auditLogs: [...prev.auditLogs],
         };
         appendAudit(
           next,
@@ -859,13 +1059,13 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
           'user',
           currentUser.id,
           'succes',
-          newPassword ? 'Profil et mot de passe mis à jour' : 'Profil mis à jour'
+          newPassword ? 'Profil et mot de passe (scrypt serveur) mis à jour' : 'Profil mis à jour'
         );
         return next;
       });
-      return { ok: true, message: 'Profil enregistré.' };
+      return { ok: true, message: newPassword ? 'Profil et mot de passe sécurisé enregistrés.' : 'Profil enregistré.' };
     },
-    [currentUser]
+    [currentUser, isOffline, authFetch]
   );
 
   // --- VISITORS & MOVEMENTS (R2, R3) ---
@@ -2532,14 +2732,14 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
 
   // --- USERS ---
   const createStaffUser = useCallback(
-    (input: {
+    async (input: {
       fullName: string;
       username: string;
       email: string;
       phone: string;
       password: string;
       roles: AppRole[];
-    }): ActionResult<StaffUser> => {
+    }): Promise<ActionResult<StaffUser>> => {
       if (isOffline) return { ok: false, message: 'Gestion des utilisateurs interdite hors ligne.' };
       if (!currentUser || !PERMISSIONS.canManageUsers(currentUser)) {
         return { ok: false, message: 'Réservé aux administrateurs.' };
@@ -2562,13 +2762,36 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
         return { ok: false, message: 'Cet e-mail ou identifiant est déjà utilisé.' };
       }
 
+      const newUserId = generateUuid();
+      const cleanedUsername = input.username.trim().toLowerCase();
+      const cleanedEmail = input.email.trim().toLowerCase();
+
+      try {
+        const resp = await authFetch('/api/auth/set-password', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            userId: newUserId,
+            username: cleanedUsername,
+            email: cleanedEmail,
+            newPassword: input.password,
+          }),
+        });
+        const json = (await resp.json()) as { ok?: boolean; message?: string };
+        if (!resp.ok || !json.ok) {
+          return { ok: false, message: json.message || 'Échec de l’enregistrement sécurisé du mot de passe.' };
+        }
+      } catch {
+        return { ok: false, message: 'Serveur d’authentification inaccessible pour créer ce compte.' };
+      }
+
       const created: StaffUser = {
-        id: generateUuid(),
+        id: newUserId,
         fullName: input.fullName.trim(),
-        username: input.username.trim().toLowerCase(),
-        email: input.email.trim().toLowerCase(),
+        username: cleanedUsername,
+        email: cleanedEmail,
         phone: input.phone.trim(),
-        passwordHash: input.password,
+        passwordHash: '',
         roles: input.roles,
         isActive: true,
         createdAt: new Date().toISOString(),
@@ -2578,6 +2801,7 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
       setState((prev) => {
         const next: ParkStateSnapshot = {
           ...prev,
+          updatedAt: new Date().toISOString(),
           users: [...prev.users, created],
           auditLogs: [...prev.auditLogs],
         };
@@ -2588,14 +2812,14 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
           'user',
           created.id,
           'succes',
-          `Création compte ${created.fullName} (${created.roles.join(', ')})`
+          `Création compte ${created.fullName} (${created.roles.join(', ')}) — mot de passe haché côté serveur`
         );
         return next;
       });
 
-      return { ok: true, message: `Compte ${created.fullName} créé.`, data: created };
+      return { ok: true, message: `Compte ${created.fullName} créé (mot de passe chiffré côté serveur).`, data: created };
     },
-    [currentUser, state.users, isOffline]
+    [currentUser, state.users, isOffline, authFetch]
   );
 
   const updateStaffUser = useCallback(
@@ -2662,7 +2886,7 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
   );
 
   const resetStaffPassword = useCallback(
-    (userId: string, newPassword: string): ActionResult => {
+    async (userId: string, newPassword: string): Promise<ActionResult> => {
       if (isOffline) return { ok: false, message: 'Réinitialisation interdite hors ligne.' };
       if (!currentUser || !PERMISSIONS.canManageUsers(currentUser)) {
         return { ok: false, message: 'Réservé aux administrateurs.' };
@@ -2673,12 +2897,30 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
       const target = state.users.find((u) => u.id === userId);
       if (!target) return { ok: false, message: 'Utilisateur introuvable.' };
 
+      try {
+        const resp = await authFetch('/api/auth/set-password', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            userId: target.id,
+            username: target.username,
+            email: target.email,
+            newPassword,
+          }),
+        });
+        const json = (await resp.json()) as { ok?: boolean; message?: string };
+        if (!resp.ok || !json.ok) {
+          return { ok: false, message: json.message || 'Échec de la réinitialisation côté serveur.' };
+        }
+      } catch {
+        return { ok: false, message: 'Serveur d’authentification inaccessible.' };
+      }
+
       setState((prev) => {
         const next: ParkStateSnapshot = {
           ...prev,
-          users: prev.users.map((u) =>
-            u.id === userId ? { ...u, passwordHash: newPassword } : u
-          ),
+          updatedAt: new Date().toISOString(),
+          users: prev.users.map((u) => (u.id === userId ? { ...u, passwordHash: '' } : u)),
           auditLogs: [...prev.auditLogs],
         };
         appendAudit(
@@ -2688,13 +2930,13 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
           'user',
           userId,
           'succes',
-          `Mot de passe réinitialisé pour ${target.fullName}`
+          `Mot de passe réinitialisé (scrypt serveur) pour ${target.fullName}`
         );
         return next;
       });
-      return { ok: true, message: `Mot de passe de ${target.fullName} réinitialisé.` };
+      return { ok: true, message: `Mot de passe de ${target.fullName} réinitialisé côté serveur.` };
     },
-    [currentUser, state.users, isOffline]
+    [currentUser, state.users, isOffline, authFetch]
   );
 
   // --- SETTINGS & SERVICES (R10, R16) ---
@@ -2761,7 +3003,6 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
         requiresReservation: input.requiresReservation,
         conditions: input.conditions.trim(),
         isActive: true,
-        isDemo: false,
         updatedAt: new Date().toISOString(),
       };
 
@@ -3144,8 +3385,9 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
     [currentUser, isOffline]
   );
 
-  const resetDemoData = useCallback(() => {
+  const resetLocalData = useCallback(async (): Promise<ActionResult> => {
     const fresh = createInitialSeedState();
+    suppressCloudPushRef.current = true;
     setState(fresh);
     setOutbox([]);
     setScanHistory([]);
@@ -3157,7 +3399,32 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // ignore
     }
-  }, []);
+    if (authTokenRef.current && !isOffline) {
+      try {
+        const resp = await authFetch('/api/sync/supabase-push', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            snapshot: fresh,
+            updatedBy: currentUser?.fullName ?? 'Super Administrateur',
+          }),
+        });
+        if (resp.ok) {
+          setLastCloudSyncAt(new Date().toISOString());
+          return {
+            ok: true,
+            message: 'Base locale et cloud Supabase réinitialisées à zéro (compte Super Administrateur conservé).',
+          };
+        }
+      } catch {
+        // Local reset already succeeded
+      }
+    }
+    return {
+      ok: true,
+      message: 'Base locale réinitialisée à zéro (compte Super Administrateur conservé).',
+    };
+  }, [authFetch, currentUser?.fullName, isOffline]);
 
   // --- PUBLIC ONLINE BOOKING (Section 3.4 — works without staff login) ---
   const submitPublicBooking = useCallback(
@@ -3679,14 +3946,100 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
         return { ok: false, message: 'Données cloud invalides.' };
       }
       const normalized = normalizeSnapshot(snapshot);
+      suppressCloudPushRef.current = true;
       setState(normalized);
-      setLastSyncAt(new Date().toISOString());
+      setCloudRevision(normalized.syncRevision ?? 0);
+      const now = new Date().toISOString();
+      setLastSyncAt(now);
+      setLastCloudSyncAt(now);
+      setCloudSyncStatus('synced');
       return { ok: true, message: 'État synchronisé depuis Supabase.' };
     },
     []
   );
 
-  // Auto-sync when returning online
+  // Deterministic multi-device cloud merge sync (authenticated Bearer)
+  const syncWithCloudNow = useCallback(
+    async (mode: 'merge' | 'pull' = 'merge'): Promise<ActionResult> => {
+      if (isOffline) {
+        setCloudSyncStatus('offline');
+        return { ok: false, message: 'Poste hors ligne : synchronisation Supabase en attente.' };
+      }
+      if (!authTokenRef.current) {
+        return { ok: false, message: 'Session non authentifiée.' };
+      }
+      if (cloudSyncInFlightRef.current) {
+        return { ok: true, message: 'Synchronisation déjà en cours.' };
+      }
+
+      cloudSyncInFlightRef.current = true;
+      setCloudSyncStatus('syncing');
+      try {
+        if (mode === 'pull') {
+          const resp = await authFetch('/api/sync/supabase-pull');
+          const json = (await resp.json()) as {
+            ok?: boolean;
+            message?: string;
+            snapshot?: ParkStateSnapshot | null;
+            syncRevision?: number;
+          };
+          if (!resp.ok || !json.ok) {
+            setCloudSyncStatus('error');
+            return { ok: false, message: json.message || 'Impossible de lire depuis Supabase.' };
+          }
+          if (!json.snapshot) {
+            setCloudSyncStatus('synced');
+            return { ok: true, message: 'Aucune sauvegarde cloud trouvée dans Supabase.' };
+          }
+          const merged = normalizeSnapshot(mergeParkSnapshots(normalizeSnapshot(json.snapshot), stateRef.current));
+          suppressCloudPushRef.current = true;
+          setState(merged);
+          setCloudRevision(json.syncRevision ?? merged.syncRevision ?? 0);
+          const now = new Date().toISOString();
+          setLastSyncAt(now);
+          setLastCloudSyncAt(now);
+          setCloudSyncStatus('synced');
+          return { ok: true, message: 'Données fusionnées depuis Supabase.' };
+        }
+
+        const resp = await authFetch('/api/sync/supabase-merge', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ snapshot: sanitizeSnapshotForClient(stateRef.current) }),
+        });
+        const json = (await resp.json()) as {
+          ok?: boolean;
+          message?: string;
+          snapshot?: ParkStateSnapshot;
+          syncRevision?: number;
+        };
+        if (!resp.ok || !json.ok || !json.snapshot) {
+          setCloudSyncStatus('error');
+          return { ok: false, message: json.message || 'Échec de la synchronisation Supabase.' };
+        }
+        const merged = normalizeSnapshot(json.snapshot);
+        suppressCloudPushRef.current = true;
+        setState(merged);
+        setCloudRevision(json.syncRevision ?? merged.syncRevision ?? 0);
+        const now = new Date().toISOString();
+        setLastSyncAt(now);
+        setLastCloudSyncAt(now);
+        setCloudSyncStatus('synced');
+        return {
+          ok: true,
+          message: json.message || `Synchronisation multi-postes réussie (rév. #${merged.syncRevision ?? 1}).`,
+        };
+      } catch {
+        setCloudSyncStatus('error');
+        return { ok: false, message: 'Serveur de synchronisation Supabase inaccessible.' };
+      } finally {
+        cloudSyncInFlightRef.current = false;
+      }
+    },
+    [isOffline, authFetch]
+  );
+
+  // Auto-sync offline outbox when returning online
   useEffect(() => {
     if (!isOffline && outbox.some((o) => o.status === 'pending')) {
       const timer = setTimeout(() => {
@@ -3695,6 +4048,34 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
       return () => clearTimeout(timer);
     }
   }, [isOffline, outbox, syncOutbox]);
+
+  // Automatic debounced multi-device merge push on local mutations
+  useEffect(() => {
+    if (isOffline) {
+      setCloudSyncStatus('offline');
+      return;
+    }
+    if (!authToken || !currentUserId) return;
+    if (suppressCloudPushRef.current) {
+      suppressCloudPushRef.current = false;
+      return;
+    }
+    const timer = setTimeout(() => {
+      void syncWithCloudNow('merge');
+    }, 1500);
+    return () => clearTimeout(timer);
+  }, [state, isOffline, authToken, currentUserId, syncWithCloudNow]);
+
+  // Automatic background multi-device sync every 12 seconds when tab is visible
+  useEffect(() => {
+    if (isOffline || !authToken || !currentUserId) return;
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void syncWithCloudNow('merge');
+      }
+    }, 12000);
+    return () => clearInterval(interval);
+  }, [isOffline, authToken, currentUserId, syncWithCloudNow]);
 
   // Helper unused import guard for getYmdFromIso
   void getYmdFromIso;
@@ -3715,6 +4096,14 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
     activeUserCashSession,
     unreadNotificationsCount,
     userNotifications,
+    authToken,
+    needsAdminBootstrap,
+    authStatusChecked,
+    cloudSyncStatus,
+    cloudRevision,
+    lastCloudSyncAt,
+    authFetch,
+    bootstrapAdmin,
     login,
     logout,
     requestPasswordReset,
@@ -3755,11 +4144,12 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
     createLodgeBooking,
     updateLodgeBookingStatus,
     replaceStateFromCloud,
+    syncWithCloudNow,
     syncOutbox,
     retrySyncOp,
     forceSyncOp,
     abandonSyncOp,
-    resetDemoData,
+    resetLocalData,
   };
 
   return <ParkStoreContext.Provider value={value}>{children}</ParkStoreContext.Provider>;

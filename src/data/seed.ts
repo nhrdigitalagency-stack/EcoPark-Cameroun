@@ -25,6 +25,8 @@ export const LOGIN_HERO_IMAGE_URL = loginHeroImg;
 
 export interface ParkStateSnapshot {
   version: number;
+  syncRevision?: number;
+  updatedAt?: string;
   settings: ParkSettings;
   users: StaffUser[];
   customers: Customer[];
@@ -70,6 +72,7 @@ export function createInitialSeedState(): ParkStateSnapshot {
   };
 
   // Seul compte initialisé : Super Administrateur de la plateforme
+  // Le mot de passe est exclusivement haché (scrypt) et vérifié côté serveur.
   const users: StaffUser[] = [
     {
       id: 'usr-super-admin',
@@ -77,7 +80,7 @@ export function createInitialSeedState(): ParkStateSnapshot {
       username: 'superadmin',
       email: 'admin@ecopark-cameroun.cm',
       phone: '',
-      passwordHash: 'EcoPark@Super2026!',
+      passwordHash: '',
       roles: ['admin', 'responsable'],
       isActive: true,
       createdAt: now,
@@ -86,7 +89,9 @@ export function createInitialSeedState(): ParkStateSnapshot {
   ];
 
   return {
-    version: 4,
+    version: 5,
+    syncRevision: 0,
+    updatedAt: now,
     settings,
     users,
     customers: [],

@@ -586,7 +586,7 @@ export function PublicBookingView({ standalone = false, onBackToLogin }: PublicB
                       required
                       value={customerName}
                       onChange={(e) => setCustomerName(e.target.value)}
-                      placeholder="Ex : Clarisse Mballa"
+                      placeholder="Votre nom complet"
                       className="w-full min-h-[42px] px-3 rounded-[10px] border border-[#E2E8DF] text-sm"
                     />
                   </div>
@@ -615,7 +615,7 @@ export function PublicBookingView({ standalone = false, onBackToLogin }: PublicB
                     required
                     value={customerEmail}
                     onChange={(e) => setCustomerEmail(e.target.value)}
-                    placeholder="vous@exemple.cm"
+                    placeholder="adresse@domaine.cm"
                     className="w-full min-h-[42px] px-3 rounded-[10px] border border-[#E2E8DF] text-sm"
                   />
                 </div>
@@ -689,7 +689,7 @@ export function PublicBookingView({ standalone = false, onBackToLogin }: PublicB
                         type="text"
                         value={providerReference}
                         onChange={(e) => setProviderReference(e.target.value)}
-                        placeholder="Ex : OM-261127-98412"
+                        placeholder="Référence de transaction (Mobile Money / virement)"
                         className="w-full min-h-[38px] px-3 rounded-[8px] border border-[#E2E8DF] bg-white text-xs font-mono"
                       />
                     </div>
@@ -706,7 +706,7 @@ export function PublicBookingView({ standalone = false, onBackToLogin }: PublicB
                   type="text"
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
-                  placeholder="Ex : Anniversaire, accès poussette, guide souhaité…"
+                  placeholder="Précisions éventuelles (accès, accompagnement…)"
                   className="w-full min-h-[40px] px-3 rounded-[10px] border border-[#E2E8DF] text-sm"
                 />
               </div>

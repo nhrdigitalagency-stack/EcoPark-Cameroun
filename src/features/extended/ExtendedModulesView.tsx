@@ -811,7 +811,7 @@ export function ExtendedModulesView() {
                 required
                 value={eventTitle}
                 onChange={(e) => setEventTitle(e.target.value)}
-                placeholder="Ex : Anniversaire, Séminaire…"
+                placeholder="Intitulé de l’événement"
                 className="w-full min-h-[42px] px-3 rounded-[10px] border border-[#E2E8DF] text-sm"
               />
             </div>
@@ -918,7 +918,7 @@ export function ExtendedModulesView() {
               type="text"
               value={spaceNotes}
               onChange={(e) => setSpaceNotes(e.target.value)}
-              placeholder="Ex : Sonorisation, tables supplémentaires, décoration…"
+              placeholder="Besoins particuliers (optionnel)"
               className="w-full min-h-[42px] px-3 rounded-[10px] border border-[#E2E8DF] text-sm"
             />
           </div>
@@ -1049,7 +1049,7 @@ export function ExtendedModulesView() {
                 type="text"
                 value={lodgeNotes}
                 onChange={(e) => setLodgeNotes(e.target.value)}
-                placeholder="Ex : Lit bébé, demi-pension…"
+                placeholder="Demandes particulières (optionnel)"
                 className="w-full min-h-[42px] px-3 rounded-[10px] border border-[#E2E8DF] text-sm"
               />
             </div>
@@ -1092,7 +1092,7 @@ export function ExtendedModulesView() {
               required
               value={unitName}
               onChange={(e) => setUnitName(e.target.value)}
-              placeholder="Ex : Eco-Lodge Canopée 1"
+              placeholder="Nom de l’hébergement"
               className="w-full min-h-[42px] px-3 rounded-[10px] border border-[#E2E8DF] text-sm"
             />
           </div>
@@ -1137,7 +1137,7 @@ export function ExtendedModulesView() {
               type="text"
               value={unitAmenities}
               onChange={(e) => setUnitAmenities(e.target.value)}
-              placeholder="Ex : Climatisation, terrasse vue forêt, petit-déjeuner inclus"
+              placeholder="Équipements inclus"
               className="w-full min-h-[42px] px-3 rounded-[10px] border border-[#E2E8DF] text-sm"
             />
           </div>

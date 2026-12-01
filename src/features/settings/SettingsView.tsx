@@ -21,7 +21,6 @@ import {
 import { toast } from 'sonner';
 import { Modal } from '../../components/ui/Modal';
 import { StatusText } from '../../components/ui/StatusIndicator';
-import type { ParkStateSnapshot } from '../../data/seed';
 import { PAYMENT_METHOD_LABELS, SERVICE_CATEGORY_LABELS } from '../../lib/exports';
 import { formatCurrency, formatDateTime } from '../../lib/format';
 import { useParkStore } from '../../store/ParkStoreContext';
@@ -46,8 +45,9 @@ export function SettingsView() {
     updateService,
     anonymizeOldCustomers,
     restoreBackup,
-    replaceStateFromCloud,
-    resetDemoData,
+    authFetch,
+    syncWithCloudNow,
+    resetLocalData,
   } = useParkStore();
   const backupInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -55,6 +55,7 @@ export function SettingsView() {
   const currency = state.settings.currency;
 
   const [tab, setTab] = useState<'park' | 'tarifs' | 'history' | 'integrations'>('park');
+  const [confirmReset, setConfirmReset] = useState(false);
   const [form, setForm] = useState(state.settings);
   const [cloudStatus, setCloudStatus] = useState<{
     supabaseConfigured: boolean;
@@ -194,7 +195,6 @@ export function SettingsView() {
         requiresReservation: srvReqRes,
         conditions: srvConditions,
         isActive: srvActive,
-        isDemo: false,
       },
       priceReason
     );
@@ -527,17 +527,39 @@ export function SettingsView() {
                   <ShieldCheck className="w-4 h-4 text-[#0E5A33]" />
                   <span>Anonymisation (R16)</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    resetDemoData();
-                    toast.success('Base locale réinitialisée (compte Super Administrateur conservé).');
-                  }}
-                  className="min-h-[40px] px-3.5 rounded-[10px] border border-red-200 hover:bg-red-50 text-xs font-semibold text-[#DC2626] inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Réinitialiser base locale</span>
-                </button>
+                {confirmReset ? (
+                  <div className="inline-flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setConfirmReset(false);
+                        const res = await resetLocalData();
+                        if (res.ok) toast.success(res.message);
+                        else toast.error(res.message);
+                      }}
+                      className="min-h-[40px] px-3 rounded-[10px] bg-[#DC2626] hover:bg-red-700 text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Confirmer la remise à zéro</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmReset(false)}
+                      className="min-h-[40px] px-3 rounded-[10px] border border-[#E2E8DF] hover:bg-[#F5F7F3] text-xs font-semibold text-[#5F7367] cursor-pointer"
+                    >
+                      Annuler
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmReset(true)}
+                    className="min-h-[40px] px-3.5 rounded-[10px] border border-red-200 hover:bg-red-50 text-xs font-semibold text-[#DC2626] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Réinitialiser la base (zéro donnée)</span>
+                  </button>
+                )}
               </div>
               <button
                 type="submit"
@@ -726,23 +748,16 @@ export function SettingsView() {
                   onClick={async () => {
                     setCloudActionBusy('push');
                     try {
-                      const resp = await fetch('/api/sync/supabase-push', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ snapshot: state }),
-                      });
-                      const json = (await resp.json()) as { ok?: boolean; message?: string };
-                      if (resp.ok && json.ok) toast.success(json.message || 'Synchronisé vers Supabase.');
-                      else toast.error(json.message || 'Configurez SUPABASE_URL et SUPABASE_SECRET_KEY.');
-                    } catch {
-                      toast.error('Impossible de joindre le serveur Supabase.');
+                      const res = await syncWithCloudNow('merge');
+                      if (res.ok) toast.success(res.message);
+                      else toast.error(res.message);
                     } finally {
                       setCloudActionBusy(null);
                     }
                   }}
                   className="w-full min-h-[40px] px-3 rounded-[10px] border border-[#0E5A33] text-[#0E5A33] hover:bg-[#E8F5E0] disabled:opacity-45 text-xs font-semibold cursor-pointer"
                 >
-                  {cloudActionBusy === 'push' ? 'Envoi…' : 'Envoyer vers Supabase'}
+                  {cloudActionBusy === 'push' ? 'Fusion…' : 'Synchroniser (fusion)'}
                 </button>
                 <button
                   type="button"
@@ -750,23 +765,9 @@ export function SettingsView() {
                   onClick={async () => {
                     setCloudActionBusy('pull');
                     try {
-                      const resp = await fetch('/api/sync/supabase-pull');
-                      const json = (await resp.json()) as {
-                        ok?: boolean;
-                        message?: string;
-                        snapshot?: ParkStateSnapshot | null;
-                      };
-                      if (!resp.ok || !json.ok) {
-                        toast.error(json.message || 'Impossible de lire depuis Supabase.');
-                      } else if (!json.snapshot) {
-                        toast.info('Aucune sauvegarde cloud trouvée dans Supabase.');
-                      } else {
-                        const res = replaceStateFromCloud(json.snapshot);
-                        if (res.ok) toast.success(res.message);
-                        else toast.error(res.message);
-                      }
-                    } catch {
-                      toast.error('Impossible de joindre le serveur Supabase.');
+                      const res = await syncWithCloudNow('pull');
+                      if (res.ok) toast.success(res.message);
+                      else toast.error(res.message);
                     } finally {
                       setCloudActionBusy(null);
                     }
@@ -818,7 +819,7 @@ export function SettingsView() {
                     const contentBase64 = btoa(
                       unescape(encodeURIComponent(JSON.stringify(state, null, 2)))
                     );
-                    const resp = await fetch('/api/storage/archive', {
+                    const resp = await authFetch('/api/storage/archive', {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({
@@ -872,7 +873,7 @@ export function SettingsView() {
                   type="email"
                   value={testEmailAddr}
                   onChange={(e) => setTestEmailAddr(e.target.value)}
-                  placeholder="Destinataire test…"
+                  placeholder="Adresse e-mail du destinataire"
                   className="w-full min-h-[36px] px-3 rounded-[8px] border border-[#E2E8DF] text-xs"
                 />
               </div>
@@ -944,7 +945,7 @@ export function SettingsView() {
                 disabled={Boolean(editService)}
                 value={srvCode}
                 onChange={(e) => setSrvCode(e.target.value)}
-                placeholder="LOI-KAY"
+                placeholder="Code prestation"
                 className="w-full min-h-[40px] px-3 rounded-[10px] border border-[#E2E8DF] font-mono text-sm disabled:bg-[#F5F7F3]"
               />
             </div>
@@ -1022,7 +1023,7 @@ export function SettingsView() {
                 required
                 value={priceReason}
                 onChange={(e) => setPriceReason(e.target.value)}
-                placeholder="Ex : Validation grille tarifaire officielle 2026"
+                placeholder="Motif de la modification tarifaire"
                 className="w-full min-h-[38px] px-3 rounded-[8px] border border-amber-300 bg-white text-sm"
               />
             </div>
@@ -1052,7 +1053,7 @@ export function SettingsView() {
                 type="text"
                 value={srvConditions}
                 onChange={(e) => setSrvConditions(e.target.value)}
-                placeholder="Ex : Valable 1 jour, enfants accompagnés"
+                placeholder="Conditions d’application"
                 className="w-full min-h-[40px] px-3 rounded-[10px] border border-[#E2E8DF] text-sm"
               />
             </div>

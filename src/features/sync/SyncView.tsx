@@ -13,7 +13,6 @@ import {
 import { toast } from 'sonner';
 import { PWAInstallButton } from '../../components/ui/PWAInstallButton';
 import { SyncStatusLabel } from '../../components/ui/StatusIndicator';
-import type { ParkStateSnapshot } from '../../data/seed';
 import { formatDateTime } from '../../lib/format';
 import { idbGetStorageStats } from '../../lib/indexedDb';
 import { PERMISSIONS } from '../../lib/permissions';
@@ -27,11 +26,14 @@ export function SyncView() {
     setSimulatedOffline,
     outbox,
     lastSyncAt,
+    cloudSyncStatus,
+    cloudRevision,
+    lastCloudSyncAt,
     syncOutbox,
     retrySyncOp,
     forceSyncOp,
     abandonSyncOp,
-    replaceStateFromCloud,
+    syncWithCloudNow,
   } = useParkStore();
 
   const tz = state.settings.timezone;
@@ -56,54 +58,22 @@ export function SyncView() {
   }, [state.tickets.length, outbox.length, lastSyncAt]);
 
   const handleCloudPush = async () => {
-    if (isOffline) {
-      toast.error('Reconnectez-vous pour synchroniser vers Supabase.');
-      return;
-    }
     setCloudBusy(true);
     try {
-      const resp = await fetch('/api/sync/supabase-push', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ snapshot: state }),
-      });
-      const json = (await resp.json()) as { ok?: boolean; message?: string };
-      if (!resp.ok || !json.ok) {
-        toast.info(json.message || 'Supabase en attente de configuration (Secrets).');
-      } else {
-        toast.success(json.message || 'Instantané envoyé vers Supabase.');
-      }
-    } catch {
-      toast.error('Impossible de joindre le serveur de synchronisation.');
+      const res = await syncWithCloudNow('merge');
+      if (res.ok) toast.success(res.message);
+      else toast.error(res.message);
     } finally {
       setCloudBusy(false);
     }
   };
 
   const handleCloudPull = async () => {
-    if (isOffline) {
-      toast.error('Reconnectez-vous pour charger depuis Supabase.');
-      return;
-    }
     setCloudBusy(true);
     try {
-      const resp = await fetch('/api/sync/supabase-pull');
-      const json = (await resp.json()) as {
-        ok?: boolean;
-        message?: string;
-        snapshot?: ParkStateSnapshot | null;
-      };
-      if (!resp.ok || !json.ok) {
-        toast.info(json.message || 'Supabase en attente de configuration (Secrets).');
-      } else if (!json.snapshot) {
-        toast.info('Aucune sauvegarde cloud trouvée dans Supabase pour le moment.');
-      } else {
-        const res = replaceStateFromCloud(json.snapshot);
-        if (res.ok) toast.success(res.message);
-        else toast.error(res.message);
-      }
-    } catch {
-      toast.error('Impossible de joindre le serveur de synchronisation.');
+      const res = await syncWithCloudNow('pull');
+      if (res.ok) toast.success(res.message);
+      else toast.error(res.message);
     } finally {
       setCloudBusy(false);
     }
@@ -186,7 +156,17 @@ export function SyncView() {
             · <strong className="font-mono">{idbStats.cachedTickets}</strong> billets en cache QR ·{' '}
             Service Worker :{' '}
             <strong className="text-[#0E5A33]">{swReady ? 'Enregistré' : 'Prêt au démarrage'}</strong>
-            {idbStats.lastSavedAt ? ` · Dernière écriture ${formatDateTime(idbStats.lastSavedAt, tz)}` : ''}
+            {' · '}Sync auto multi-postes :{' '}
+            <strong className="font-mono text-[#0E5A33]">
+              {cloudSyncStatus === 'syncing'
+                ? 'Fusion en cours…'
+                : cloudSyncStatus === 'synced'
+                  ? `Rév. #${cloudRevision}`
+                  : cloudSyncStatus === 'offline'
+                    ? 'Hors ligne'
+                    : 'Prête'}
+            </strong>
+            {lastCloudSyncAt ? ` (${formatDateTime(lastCloudSyncAt, tz)})` : ''}
           </p>
         </div>
 
@@ -199,7 +179,7 @@ export function SyncView() {
             className="min-h-[40px] px-3.5 rounded-[10px] border border-[#0E5A33] text-[#0E5A33] hover:bg-[#E8F5E0] disabled:opacity-40 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
           >
             <CloudUpload className="w-4 h-4" />
-            <span>Envoyer vers Supabase</span>
+            <span>{cloudBusy ? 'Fusion…' : 'Fusionner vers Supabase'}</span>
           </button>
           <button
             type="button"
@@ -208,7 +188,7 @@ export function SyncView() {
             className="min-h-[40px] px-3.5 rounded-[10px] border border-[#E2E8DF] hover:bg-[#F5F7F3] disabled:opacity-40 text-xs font-semibold text-[#14281D] inline-flex items-center gap-1.5 cursor-pointer"
           >
             <CloudDownload className="w-4 h-4" />
-            <span>Charger depuis Supabase</span>
+            <span>Actualiser depuis Supabase</span>
           </button>
         </div>
       </section>

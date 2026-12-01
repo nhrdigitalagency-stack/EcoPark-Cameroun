@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'crypto';
 import express from 'express';
 import fs from 'fs';
 import http from 'http';
@@ -8,6 +9,9 @@ import { createClient } from '@supabase/supabase-js';
 import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { Resend } from 'resend';
+import type { ParkStateSnapshot } from './src/data/seed';
+import type { AppRole, StaffUser } from './src/types/ecopark';
+import { mergeParkSnapshots, sanitizeSnapshotForClient } from './src/lib/snapshotMerge';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -15,7 +19,160 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
 
-// Server-side integration clients (read exclusively from process.env)
+// Ephemeral in-memory signing key fallback when SESSION_SECRET is unset
+const SESSION_SIGNING_SECRET =
+  (process.env.SESSION_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
+const SESSION_TTL_SECONDS = 12 * 60 * 60; // 12h max server token lifetime (inactivity enforced client-side too)
+
+interface CredentialRecord {
+  userId: string;
+  username: string;
+  email: string;
+  passwordHash: string; // Always "scrypt$<saltHex>$<hashHex>"
+  updatedAt: string;
+}
+
+interface AuthTokenPayload {
+  sub: string;
+  username: string;
+  email: string;
+  roles: AppRole[];
+  jti: string;
+  iat: number;
+  exp: number;
+}
+
+interface AuthenticatedRequest extends express.Request {
+  auth?: AuthTokenPayload;
+}
+
+// Server-side in-memory caches (synchronized with Supabase park_snapshots)
+let cachedCredentials: Record<string, CredentialRecord> = {};
+let credentialsLoadedFromCloud = false;
+let cachedPrimarySnapshot: ParkStateSnapshot | null = null;
+const revokedTokenIds = new Set<string>();
+const rateLimitBuckets = new Map<string, { count: number; resetAt: number }>();
+
+const DEFAULT_SUPER_ADMIN_ID = 'usr-super-admin';
+const DEFAULT_SUPER_ADMIN_EMAIL = 'admin@ecopark-cameroun.cm';
+const DEFAULT_SUPER_ADMIN_USERNAME = 'superadmin';
+
+function checkRateLimit(key: string, maxRequests: number, windowMs: number): boolean {
+  const now = Date.now();
+  const entry = rateLimitBuckets.get(key);
+  if (!entry || now > entry.resetAt) {
+    rateLimitBuckets.set(key, { count: 1, resetAt: now + windowMs });
+    return true;
+  }
+  if (entry.count >= maxRequests) return false;
+  entry.count += 1;
+  return true;
+}
+
+function getClientIp(req: express.Request): string {
+  const fwd = req.get('x-forwarded-for');
+  if (fwd) return fwd.split(',')[0].trim();
+  return req.ip || req.socket.remoteAddress || 'unknown';
+}
+
+// --- Password Hashing (Node crypto.scrypt + timingSafeEqual) ---
+function hashPasswordScrypt(plainPassword: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(plainPassword, salt, 64).toString('hex');
+  return `scrypt$${salt}$${derived}`;
+}
+
+function verifyPasswordScrypt(plainPassword: string, storedHash: string): boolean {
+  if (!storedHash || !storedHash.startsWith('scrypt$')) return false;
+  const parts = storedHash.split('$');
+  if (parts.length !== 3) return false;
+  const [, salt, hexHash] = parts;
+  try {
+    const derived = crypto.scryptSync(plainPassword, salt, 64);
+    const expected = Buffer.from(hexHash, 'hex');
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
+}
+
+function timingSafeStringEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf-8');
+  const bufB = Buffer.from(b, 'utf-8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+// --- Signed Bearer Session Tokens (HMAC-SHA256) ---
+function signAuthToken(user: {
+  id: string;
+  username: string;
+  email: string;
+  roles: AppRole[];
+}): string {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const payload: AuthTokenPayload = {
+    sub: user.id,
+    username: user.username,
+    email: user.email,
+    roles: user.roles,
+    jti: crypto.randomUUID(),
+    iat: nowSec,
+    exp: nowSec + SESSION_TTL_SECONDS,
+  };
+  const encodedPayload = Buffer.from(JSON.stringify(payload), 'utf-8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', SESSION_SIGNING_SECRET)
+    .update(encodedPayload)
+    .digest('base64url');
+  return `${encodedPayload}.${sig}`;
+}
+
+function verifyAuthToken(token: string): AuthTokenPayload | null {
+  if (!token || !token.includes('.')) return null;
+  const [encodedPayload, sig] = token.split('.');
+  if (!encodedPayload || !sig) return null;
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SIGNING_SECRET)
+    .update(encodedPayload)
+    .digest('base64url');
+  if (!timingSafeStringEqual(sig, expectedSig)) return null;
+  try {
+    const payload = JSON.parse(
+      Buffer.from(encodedPayload, 'base64url').toString('utf-8')
+    ) as AuthTokenPayload;
+    if (!payload.sub || !payload.jti || !payload.exp) return null;
+    if (Math.floor(Date.now() / 1000) > payload.exp) return null;
+    if (revokedTokenIds.has(payload.jti)) return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+function extractBearerToken(req: express.Request): string {
+  const header = req.get('authorization') || '';
+  if (!header.toLowerCase().startsWith('bearer ')) return '';
+  return header.slice(7).trim();
+}
+
+function requireAuth(
+  req: AuthenticatedRequest,
+  res: express.Response,
+  next: express.NextFunction
+) {
+  const token = extractBearerToken(req);
+  const payload = verifyAuthToken(token);
+  if (!payload) {
+    res.status(401).json({ ok: false, message: 'Session non authentifiée ou expirée. Veuillez vous reconnecter.' });
+    return;
+  }
+  req.auth = payload;
+  next();
+}
+
+// --- Server-side integration clients (read exclusively from process.env) ---
 function resolveSupabaseEnv() {
   const url =
     process.env.SUPABASE_URL ||
@@ -84,12 +241,358 @@ const SAFE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const SAFE_FILENAME_RE = /^[a-zA-Z0-9._-]{1,120}$/;
 const ALLOWED_FOLDERS = new Set(['receipts', 'tickets', 'reports', 'backups']);
 
+// --- Supabase Persistence Helpers for Primary Snapshot & Server-Only Auth Credentials ---
+async function loadPrimarySnapshotFromCloud(): Promise<ParkStateSnapshot | null> {
+  const sb = getSupabaseAdmin();
+  if (!sb) return cachedPrimarySnapshot;
+  try {
+    const { data, error } = await sb
+      .from('park_snapshots')
+      .select('payload')
+      .eq('id', 'primary')
+      .maybeSingle();
+    if (!error && data?.payload && typeof data.payload === 'object') {
+      cachedPrimarySnapshot = data.payload as ParkStateSnapshot;
+      return cachedPrimarySnapshot;
+    }
+  } catch {
+    // Fallback to in-memory cache
+  }
+  return cachedPrimarySnapshot;
+}
+
+async function savePrimarySnapshotToCloud(
+  snapshot: ParkStateSnapshot,
+  updatedBy: string
+): Promise<{ ok: boolean; error?: string }> {
+  const sanitized = sanitizeSnapshotForClient(snapshot);
+  cachedPrimarySnapshot = sanitized;
+  const sb = getSupabaseAdmin();
+  if (!sb) return { ok: true };
+  try {
+    const { error } = await sb.from('park_snapshots').upsert({
+      id: 'primary',
+      payload: sanitized,
+      updated_by: updatedBy.slice(0, 120),
+      updated_at: new Date().toISOString(),
+    });
+    if (error) return { ok: false, error: error.message };
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Erreur Supabase' };
+  }
+}
+
+async function persistCredentialsToCloud(): Promise<void> {
+  const sb = getSupabaseAdmin();
+  if (!sb) return;
+  try {
+    await sb.from('park_snapshots').upsert({
+      id: 'auth_credentials',
+      payload: { credentials: cachedCredentials },
+      updated_by: 'auth-server',
+      updated_at: new Date().toISOString(),
+    });
+  } catch {
+    // Keep server-memory credentials active if transient network error
+  }
+}
+
+async function ensureCredentialsLoaded(): Promise<Record<string, CredentialRecord>> {
+  if (credentialsLoadedFromCloud) return cachedCredentials;
+  const sb = getSupabaseAdmin();
+  if (sb) {
+    try {
+      const { data } = await sb
+        .from('park_snapshots')
+        .select('payload')
+        .eq('id', 'auth_credentials')
+        .maybeSingle();
+      const loaded = (data?.payload as { credentials?: Record<string, CredentialRecord> } | null)
+        ?.credentials;
+      if (loaded && typeof loaded === 'object') {
+        cachedCredentials = { ...loaded, ...cachedCredentials };
+      }
+
+      // One-time seamless migration: if legacy plaintext passwordHash values existed in primary snapshot,
+      // hash them with scrypt into server-only auth_credentials and scrub primary snapshot immediately.
+      const primary = await loadPrimarySnapshotFromCloud();
+      if (primary && Array.isArray(primary.users)) {
+        let migratedAny = false;
+        for (const u of primary.users) {
+          if (u.passwordHash && u.passwordHash.trim().length > 0 && !cachedCredentials[u.id]) {
+            const hash = u.passwordHash.startsWith('scrypt$')
+              ? u.passwordHash
+              : hashPasswordScrypt(u.passwordHash);
+            cachedCredentials[u.id] = {
+              userId: u.id,
+              username: u.username.toLowerCase(),
+              email: u.email.toLowerCase(),
+              passwordHash: hash,
+              updatedAt: new Date().toISOString(),
+            };
+            migratedAny = true;
+          }
+        }
+        if (migratedAny) {
+          await persistCredentialsToCloud();
+          await savePrimarySnapshotToCloud(primary, 'security-migration');
+        }
+      }
+    } catch {
+      // Fall back safely to in-memory store
+    }
+  }
+  credentialsLoadedFromCloud = true;
+  return cachedCredentials;
+}
+
+function getDefaultSuperAdminProfile(): StaffUser {
+  return {
+    id: DEFAULT_SUPER_ADMIN_ID,
+    fullName: 'Super Administrateur',
+    username: DEFAULT_SUPER_ADMIN_USERNAME,
+    email: DEFAULT_SUPER_ADMIN_EMAIL,
+    phone: '',
+    passwordHash: '',
+    roles: ['admin', 'responsable'],
+    isActive: true,
+    createdAt: new Date().toISOString(),
+    lastSignInAt: null,
+  };
+}
+
+function hasConfiguredAdminEnvPassword(): boolean {
+  return Boolean((process.env.ADMIN_INITIAL_PASSWORD || '').trim());
+}
+
+async function checkNeedsAdminBootstrap(): Promise<boolean> {
+  if (hasConfiguredAdminEnvPassword()) return false;
+  const creds = await ensureCredentialsLoaded();
+  return !Boolean(creds[DEFAULT_SUPER_ADMIN_ID]?.passwordHash?.startsWith('scrypt$'));
+}
+
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '5mb' }));
 
-  // Health & integration readiness (never returns secret values)
+  // --- AUTHENTICATION ENDPOINTS (Server-side scrypt hashing + Bearer tokens) ---
+  app.get('/api/auth/status', async (_req, res) => {
+    const needsAdminBootstrap = await checkNeedsAdminBootstrap();
+    res.json({
+      ok: true,
+      needsAdminBootstrap,
+      adminEmail: DEFAULT_SUPER_ADMIN_EMAIL,
+      adminUsername: DEFAULT_SUPER_ADMIN_USERNAME,
+    });
+  });
+
+  // One-time atomic first-run Super Admin password setup (locks once claimed or env override set)
+  app.post('/api/auth/bootstrap', async (req, res) => {
+    const ip = getClientIp(req);
+    if (!checkRateLimit(`bootstrap:${ip}`, 10, 5 * 60 * 1000)) {
+      res.status(429).json({ ok: false, message: 'Trop de tentatives. Réessayez dans quelques minutes.' });
+      return;
+    }
+
+    const needsBootstrap = await checkNeedsAdminBootstrap();
+    if (!needsBootstrap) {
+      res.status(409).json({
+        ok: false,
+        message: 'Le compte Super Administrateur est déjà activé. Veuillez vous connecter.',
+      });
+      return;
+    }
+
+    const { password, fullName } = req.body ?? {};
+    if (typeof password !== 'string' || password.length < 10) {
+      res.status(400).json({
+        ok: false,
+        message: 'Le mot de passe Super Administrateur doit contenir au moins 10 caractères.',
+      });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const passwordHash = hashPasswordScrypt(password);
+    cachedCredentials[DEFAULT_SUPER_ADMIN_ID] = {
+      userId: DEFAULT_SUPER_ADMIN_ID,
+      username: DEFAULT_SUPER_ADMIN_USERNAME,
+      email: DEFAULT_SUPER_ADMIN_EMAIL,
+      passwordHash,
+      updatedAt: now,
+    };
+    await persistCredentialsToCloud();
+
+    const primary = await loadPrimarySnapshotFromCloud();
+    let adminUser: StaffUser =
+      primary?.users?.find((u) => u.id === DEFAULT_SUPER_ADMIN_ID) ?? getDefaultSuperAdminProfile();
+    if (typeof fullName === 'string' && fullName.trim()) {
+      adminUser = { ...adminUser, fullName: fullName.trim() };
+    }
+    adminUser = { ...adminUser, passwordHash: '', lastSignInAt: now };
+
+    const token = signAuthToken(adminUser);
+    res.json({
+      ok: true,
+      token,
+      user: adminUser,
+      snapshot: primary ? sanitizeSnapshotForClient(primary) : null,
+      message: 'Super Administrateur activé avec hachage serveur sécurisé.',
+    });
+  });
+
+  app.post('/api/auth/login', async (req, res) => {
+    const ip = getClientIp(req);
+    if (!checkRateLimit(`login:${ip}`, 15, 5 * 60 * 1000)) {
+      res.status(429).json({
+        ok: false,
+        message: 'Trop de tentatives de connexion. Patientez quelques minutes.',
+      });
+      return;
+    }
+
+    const { identifier, password } = req.body ?? {};
+    if (typeof identifier !== 'string' || typeof password !== 'string' || !identifier.trim() || !password) {
+      res.status(400).json({ ok: false, message: 'Identifiant et mot de passe requis.' });
+      return;
+    }
+
+    const normalized = identifier.trim().toLowerCase();
+    const creds = await ensureCredentialsLoaded();
+    const primary = await loadPrimarySnapshotFromCloud();
+
+    const usersList: StaffUser[] =
+      primary && Array.isArray(primary.users) && primary.users.length > 0
+        ? primary.users
+        : [getDefaultSuperAdminProfile()];
+
+    const matchedUser = usersList.find(
+      (u) => u.email.toLowerCase() === normalized || u.username.toLowerCase() === normalized
+    );
+
+    if (!matchedUser) {
+      res.status(401).json({ ok: false, message: 'Identifiant ou mot de passe incorrect.' });
+      return;
+    }
+
+    if (!matchedUser.isActive) {
+      res.status(403).json({
+        ok: false,
+        message: 'Ce compte est désactivé. Contactez un administrateur.',
+      });
+      return;
+    }
+
+    const envAdminPwd = (process.env.ADMIN_INITIAL_PASSWORD || '').trim();
+    const storedCred = creds[matchedUser.id];
+    let passwordValid = false;
+
+    // Configured env override always works for Super Admin (timing-safe)
+    if (matchedUser.id === DEFAULT_SUPER_ADMIN_ID && envAdminPwd) {
+      passwordValid = timingSafeStringEqual(password, envAdminPwd);
+    }
+
+    // Also check stored server-side scrypt hash
+    if (!passwordValid && storedCred?.passwordHash) {
+      passwordValid = verifyPasswordScrypt(password, storedCred.passwordHash);
+    }
+
+    if (!passwordValid) {
+      res.status(401).json({ ok: false, message: 'Identifiant ou mot de passe incorrect.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const safeUser: StaffUser = {
+      ...matchedUser,
+      passwordHash: '',
+      lastSignInAt: now,
+    };
+
+    const token = signAuthToken(safeUser);
+    res.json({
+      ok: true,
+      token,
+      user: safeUser,
+      snapshot: primary ? sanitizeSnapshotForClient(primary) : null,
+      message: `Bienvenue, ${safeUser.fullName}.`,
+    });
+  });
+
+  app.get('/api/auth/me', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const auth = req.auth!;
+    const primary = await loadPrimarySnapshotFromCloud();
+    const matched =
+      primary?.users?.find((u) => u.id === auth.sub) ??
+      (auth.sub === DEFAULT_SUPER_ADMIN_ID ? getDefaultSuperAdminProfile() : null);
+
+    if (!matched || !matched.isActive) {
+      res.status(401).json({ ok: false, message: 'Compte introuvable ou désactivé.' });
+      return;
+    }
+    res.json({ ok: true, user: { ...matched, passwordHash: '' } });
+  });
+
+  app.post('/api/auth/logout', requireAuth, (req: AuthenticatedRequest, res) => {
+    if (req.auth?.jti) {
+      revokedTokenIds.add(req.auth.jti);
+    }
+    res.json({ ok: true, message: 'Session fermée.' });
+  });
+
+  // Set or update a user password securely on the server (scrypt hash, never stored on client)
+  app.post('/api/auth/set-password', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const auth = req.auth!;
+    const { userId, username, email, newPassword } = req.body ?? {};
+    if (typeof userId !== 'string' || !userId.trim()) {
+      res.status(400).json({ ok: false, message: 'Identifiant utilisateur manquant.' });
+      return;
+    }
+    if (typeof newPassword !== 'string' || newPassword.length < 10) {
+      res.status(400).json({
+        ok: false,
+        message: 'Le mot de passe doit contenir au moins 10 caractères.',
+      });
+      return;
+    }
+
+    const isSelf = auth.sub === userId;
+    const isAdmin = Array.isArray(auth.roles) && auth.roles.includes('admin');
+    if (!isSelf && !isAdmin) {
+      res.status(403).json({
+        ok: false,
+        message: 'Vous n’êtes pas autorisé à modifier le mot de passe d’un autre compte.',
+      });
+      return;
+    }
+
+    await ensureCredentialsLoaded();
+    const existing = cachedCredentials[userId];
+    const now = new Date().toISOString();
+    cachedCredentials[userId] = {
+      userId,
+      username:
+        typeof username === 'string' && username.trim()
+          ? username.trim().toLowerCase()
+          : existing?.username || '',
+      email:
+        typeof email === 'string' && email.trim()
+          ? email.trim().toLowerCase()
+          : existing?.email || '',
+      passwordHash: hashPasswordScrypt(newPassword),
+      updatedAt: now,
+    };
+    await persistCredentialsToCloud();
+
+    res.json({
+      ok: true,
+      message: 'Mot de passe chiffré (scrypt) et enregistré côté serveur.',
+    });
+  });
+
+  // --- Health & integration readiness (never returns secret values) ---
   app.get('/api/integrations/status', (_req, res) => {
     const { url: supabaseUrl, key: supabaseKey } = resolveSupabaseEnv();
     const supabaseConfigured = Boolean(supabaseUrl && supabaseKey);
@@ -115,8 +618,14 @@ async function startServer() {
     });
   });
 
-  // Send reservation / QR ticket email via Resend
+  // --- Send reservation / QR ticket email via Resend (used by staff & public portal, rate-limited) ---
   app.post('/api/emails/send-ticket', async (req, res) => {
+    const ip = getClientIp(req);
+    if (!checkRateLimit(`email:${ip}`, 30, 10 * 60 * 1000)) {
+      res.status(429).json({ ok: false, message: 'Limite d’envoi d’e-mails atteinte. Réessayez plus tard.' });
+      return;
+    }
+
     const {
       to,
       customerName,
@@ -219,8 +728,8 @@ async function startServer() {
     }
   });
 
-  // Archive PDF or JSON backup to Cloudflare R2
-  app.post('/api/storage/archive', async (req, res) => {
+  // --- Archive PDF/CSV/JSON to Cloudflare R2 (Authenticated) ---
+  app.post('/api/storage/archive', requireAuth, async (req: AuthenticatedRequest, res) => {
     const { folder, filename, contentType, contentBase64, jsonContent } = req.body ?? {};
     if (typeof folder !== 'string' || !ALLOWED_FOLDERS.has(folder)) {
       res.status(400).json({ ok: false, message: 'Dossier R2 non autorisé.' });
@@ -279,9 +788,43 @@ async function startServer() {
     }
   });
 
-  // Push / Pull snapshot with Supabase PostgreSQL (table: park_snapshots)
-  app.post('/api/sync/supabase-push', async (req, res) => {
-    const { snapshot, updatedBy } = req.body ?? {};
+  // Enforce server-side RBAC on sensitive snapshot slices during sync
+  function enforceSyncRbac(
+    auth: AuthTokenPayload,
+    remote: ParkStateSnapshot | null,
+    incoming: ParkStateSnapshot
+  ): ParkStateSnapshot {
+    if (!remote || (Array.isArray(auth.roles) && auth.roles.includes('admin'))) {
+      return incoming;
+    }
+    // Non-admin callers may only update their own fullName/phone/lastSignInAt, never roles/isActive/other users/settings/services
+    const incomingSelf = Array.isArray(incoming.users)
+      ? incoming.users.find((u) => u.id === auth.sub)
+      : undefined;
+    const protectedUsers = (remote.users ?? []).map((u) =>
+      u.id === auth.sub && incomingSelf
+        ? {
+            ...u,
+            fullName: incomingSelf.fullName || u.fullName,
+            phone: incomingSelf.phone ?? u.phone,
+            lastSignInAt: incomingSelf.lastSignInAt || u.lastSignInAt,
+            passwordHash: '',
+          }
+        : { ...u, passwordHash: '' }
+    );
+    return {
+      ...incoming,
+      users: protectedUsers,
+      settings: remote.settings,
+      services: remote.services,
+      priceHistory: remote.priceHistory,
+    };
+  }
+
+  // --- Multi-device Merged Sync with Supabase PostgreSQL (Authenticated) ---
+  app.post('/api/sync/supabase-merge', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const auth = req.auth!;
+    const { snapshot } = req.body ?? {};
     if (!snapshot || typeof snapshot !== 'object') {
       res.status(400).json({ ok: false, message: 'Instantané manquant.' });
       return;
@@ -297,20 +840,68 @@ async function startServer() {
       return;
     }
     try {
-      const { error } = await sb.from('park_snapshots').upsert({
-        id: 'primary',
-        payload: snapshot,
-        updated_by: typeof updatedBy === 'string' ? updatedBy.slice(0, 120) : 'system',
-        updated_at: new Date().toISOString(),
-      });
-      if (error) {
+      const remote = await loadPrimarySnapshotFromCloud();
+      const guardedIncoming = enforceSyncRbac(auth, remote, snapshot as ParkStateSnapshot);
+      const merged = mergeParkSnapshots(remote, guardedIncoming);
+      const saved = await savePrimarySnapshotToCloud(merged, auth.username || auth.sub);
+      if (!saved.ok) {
         res.status(502).json({
           ok: false,
-          message: `Supabase : ${error.message} (exécutez supabase/schema.sql dans SQL Editor si la table park_snapshots n’existe pas encore).`,
+          message: `Supabase : ${saved.error}`,
         });
         return;
       }
-      res.json({ ok: true, message: 'Données synchronisées vers Supabase PostgreSQL.' });
+      res.json({
+        ok: true,
+        snapshot: merged,
+        syncRevision: merged.syncRevision ?? 1,
+        updatedAt: merged.updatedAt ?? new Date().toISOString(),
+        message: `Synchronisation multi-postes fusionnée (révision #${merged.syncRevision ?? 1}).`,
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Erreur fusion Supabase.',
+      });
+    }
+  });
+
+  // Explicit push (also performs safe merge, RBAC check & strips password fields)
+  app.post('/api/sync/supabase-push', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const auth = req.auth!;
+    const { snapshot } = req.body ?? {};
+    if (!snapshot || typeof snapshot !== 'object') {
+      res.status(400).json({ ok: false, message: 'Instantané manquant.' });
+      return;
+    }
+    const sb = getSupabaseAdmin();
+    if (!sb) {
+      res.json({
+        ok: false,
+        mode: 'pending_config',
+        message:
+          'Supabase non encore configuré côté serveur (ajoutez SUPABASE_URL et SUPABASE_SECRET_KEY dans les secrets).',
+      });
+      return;
+    }
+    try {
+      const remote = await loadPrimarySnapshotFromCloud();
+      const guardedIncoming = enforceSyncRbac(auth, remote, snapshot as ParkStateSnapshot);
+      const merged = mergeParkSnapshots(remote, guardedIncoming);
+      const saved = await savePrimarySnapshotToCloud(merged, auth.username || auth.sub);
+      if (!saved.ok) {
+        res.status(502).json({
+          ok: false,
+          message: `Supabase : ${saved.error} (exécutez supabase/schema.sql dans SQL Editor si la table park_snapshots n’existe pas encore).`,
+        });
+        return;
+      }
+      res.json({
+        ok: true,
+        snapshot: merged,
+        syncRevision: merged.syncRevision ?? 1,
+        message: `Données fusionnées et synchronisées vers Supabase PostgreSQL (révision #${merged.syncRevision ?? 1}).`,
+      });
     } catch (err) {
       res.status(500).json({
         ok: false,
@@ -319,7 +910,7 @@ async function startServer() {
     }
   });
 
-  app.get('/api/sync/supabase-pull', async (_req, res) => {
+  app.get('/api/sync/supabase-pull', requireAuth, async (_req: AuthenticatedRequest, res) => {
     const sb = getSupabaseAdmin();
     if (!sb) {
       res.json({ ok: false, mode: 'pending_config', message: 'Supabase non configuré.' });
@@ -339,9 +930,12 @@ async function startServer() {
         res.json({ ok: true, snapshot: null, message: 'Aucun instantané enregistré dans Supabase.' });
         return;
       }
+      const clean = sanitizeSnapshotForClient(data.payload as ParkStateSnapshot);
+      cachedPrimarySnapshot = clean;
       res.json({
         ok: true,
-        snapshot: data.payload,
+        snapshot: clean,
+        syncRevision: clean.syncRevision ?? 0,
         updatedAt: data.updated_at,
         updatedBy: data.updated_by,
       });

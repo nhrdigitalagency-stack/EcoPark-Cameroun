@@ -83,7 +83,7 @@ export interface StaffUser {
   username: string;
   email: string;
   phone: string;
-  passwordHash: string; // Demo credential string (not real plaintext secret in prod)
+  passwordHash: string; // Haché exclusivement côté serveur (toujours vide côté client)
   roles: AppRole[];
   isActive: boolean;
   createdAt: string;
@@ -115,7 +115,6 @@ export interface ServiceItem {
   requiresReservation: boolean;
   conditions: string;
   isActive: boolean;
-  isDemo?: boolean;
   updatedAt: string;
 }
 
