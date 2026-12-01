@@ -17,9 +17,11 @@ import type {
   VisitMovement,
 } from '../types/ecopark';
 
+import loginHeroImg from '../assets/images/ecopark_cameroun_hero_1795776094559.jpg';
+
 export const OFFICIAL_LOGO_URL =
   '/assets/aistudio/Logo__cologique_EcoPark_Cameroun-removebg-preview_0ed61933.png';
-export const LOGIN_HERO_IMAGE_URL = '/src/assets/images/ecopark_cameroun_hero_1795776094559.jpg';
+export const LOGIN_HERO_IMAGE_URL = loginHeroImg;
 
 export interface ParkStateSnapshot {
   version: number;

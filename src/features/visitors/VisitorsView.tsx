@@ -9,6 +9,8 @@ import {
   AlertTriangle,
   SlidersHorizontal,
   Users,
+  QrCode,
+  Wallet,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -20,21 +22,23 @@ import { EmptyState } from '../../components/ui/EmptyState';
 import { Modal } from '../../components/ui/Modal';
 import { VisitStatusLabel } from '../../components/ui/StatusIndicator';
 import { VISIT_TYPE_LABELS } from '../../lib/exports';
-import { formatCurrency, formatDateTime, getYmdFromIso } from '../../lib/format';
-import { PERMISSIONS } from '../../lib/permissions';
+import { formatCurrency, formatDateTime, getTodayYmd, getYmdFromIso } from '../../lib/format';
+import { canAccessSection, PERMISSIONS } from '../../lib/permissions';
 import { useParkStore } from '../../store/ParkStoreContext';
-import type { DiscountType, LineItem, Visit, VisitType } from '../../types/ecopark';
+import type { DiscountType, LineItem, NavSection, Visit, VisitType } from '../../types/ecopark';
 
 interface VisitorsViewProps {
   initialOpenModal?: string;
   initialSearch?: string;
   onClearInitial?: () => void;
+  onNavigate?: (section: NavSection, payload?: { openModal?: string; searchId?: string }) => void;
 }
 
 export function VisitorsView({
   initialOpenModal,
   initialSearch,
   onClearInitial,
+  onNavigate,
 }: VisitorsViewProps) {
   const {
     state,
@@ -45,6 +49,7 @@ export function VisitorsView({
     registerEntry,
     registerExit,
     correctMovement,
+    issueTicket,
   } = useParkStore();
 
   const tz = state.settings.timezone;
@@ -65,9 +70,14 @@ export function VisitorsView({
   const [customerEmail, setCustomerEmail] = useState('');
   const [visitType, setVisitType] = useState<VisitType>('individuel');
   const [persons, setPersons] = useState<number>(1);
-  const [selectedItems, setSelectedItems] = useState<{ serviceId: string; quantity: number }[]>([
-    { serviceId: 'srv-entree-adulte', quantity: 1 },
-  ]);
+  const activeServices = useMemo(
+    () => state.services.filter((s) => s.isActive),
+    [state.services]
+  );
+
+  const [selectedItems, setSelectedItems] = useState<{ serviceId: string; quantity: number }[]>(() =>
+    activeServices[0] ? [{ serviceId: activeServices[0].id, quantity: 1 }] : []
+  );
   const [notes, setNotes] = useState('');
   const [issueTicketImmediately, setIssueTicketImmediately] = useState(true);
   const [capacityOverrideReason, setCapacityOverrideReason] = useState('');
@@ -82,21 +92,39 @@ export function VisitorsView({
   const [correctionDelta, setCorrectionDelta] = useState<number>(0);
   const [correctionReason, setCorrectionReason] = useState('');
 
+  // Keep selected service rows synced with live catalog
+  useEffect(() => {
+    if (activeServices.length === 0) return;
+    const validIds = new Set(activeServices.map((s) => s.id));
+    setSelectedItems((prev) => {
+      if (prev.length === 0) return [{ serviceId: activeServices[0].id, quantity: 1 }];
+      let changed = false;
+      const next = prev.map((row) => {
+        if (!validIds.has(row.serviceId)) {
+          changed = true;
+          return { ...row, serviceId: activeServices[0].id };
+        }
+        return row;
+      });
+      return changed ? next : prev;
+    });
+  }, [activeServices]);
+
   useEffect(() => {
     if (initialOpenModal === 'new-entry') {
       setEntryModalOpen(true);
       onClearInitial?.();
+    } else if (initialOpenModal === 'active-only') {
+      setStatusFilter('en_cours');
+      setPage(1);
+      onClearInitial?.();
     }
     if (initialSearch) {
       setQuery(initialSearch);
+      setPage(1);
       onClearInitial?.();
     }
   }, [initialOpenModal, initialSearch, onClearInitial]);
-
-  const activeServices = useMemo(
-    () => state.services.filter((s) => s.isActive),
-    [state.services]
-  );
 
   const filteredVisits = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -200,7 +228,7 @@ export function VisitorsView({
     setCustomerEmail('');
     setVisitType('individuel');
     setPersons(1);
-    setSelectedItems([{ serviceId: activeServices[0]?.id ?? 'srv-entree-adulte', quantity: 1 }]);
+    setSelectedItems(activeServices[0] ? [{ serviceId: activeServices[0].id, quantity: 1 }] : []);
     setNotes('');
     setCapacityOverrideReason('');
     setDiscountType('aucune');
@@ -611,21 +639,27 @@ export function VisitorsView({
           <div className="space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-[#14281D]">Prestations associées</span>
-              <button
-                type="button"
-                onClick={() =>
-                  setSelectedItems((prev) => [
-                    ...prev,
-                    { serviceId: activeServices[0]?.id ?? '', quantity: 1 },
-                  ])
-                }
-                className="text-xs font-semibold text-[#0E5A33] inline-flex items-center gap-1 hover:underline cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Ajouter une ligne</span>
-              </button>
+              {activeServices.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSelectedItems((prev) => [
+                      ...prev,
+                      { serviceId: activeServices[0]?.id ?? '', quantity: 1 },
+                    ])
+                  }
+                  className="text-xs font-semibold text-[#0E5A33] inline-flex items-center gap-1 hover:underline cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Ajouter une ligne</span>
+                </button>
+              )}
             </div>
-            {selectedItems.map((row, index) => (
+            {activeServices.length === 0 ? (
+              <div className="p-3 rounded-[10px] bg-amber-50 border border-amber-200 text-xs text-[#92400E]">
+                Aucune prestation active configurée dans le catalogue. L’entrée sera enregistrée à 0 {currency} (ajoutez vos tarifs dans <strong>Paramètres & Tarifs</strong>).
+              </div>
+            ) : selectedItems.map((row, index) => (
               <div key={index} className="flex items-center gap-2">
                 <select
                   aria-label="Prestation"
@@ -807,6 +841,55 @@ export function VisitorsView({
                   <span>Valider la sortie</span>
                 </button>
               </form>
+            )}
+
+            {/* Quick cross-module actions (Ticket QR + Cashier Payment) */}
+            {(PERMISSIONS.canIssueTicket(currentUser) ||
+              (canAccessSection(currentUser, 'cashier') && selectedVisitFinancials.balanceDue > 0)) && (
+              <div className="flex flex-wrap items-center gap-2">
+                {PERMISSIONS.canIssueTicket(currentUser) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const res = issueTicket({
+                        visitId: selectedVisit.id,
+                        reservationId: selectedVisit.reservationId,
+                        serviceId: selectedVisit.items[0]?.serviceId ?? null,
+                        holderLabel: selectedVisit.customerName,
+                        validDate: getTodayYmd(tz),
+                        persons: selectedVisit.personsDeclared,
+                      });
+                      if (!res.ok) {
+                        toast.error(res.message);
+                      } else {
+                        toast.success(`${res.message} Disponible dans Billetterie & QR.`);
+                      }
+                    }}
+                    className="min-h-[40px] px-3.5 rounded-[10px] border border-[#0E5A33] text-[#0E5A33] hover:bg-[#E8F5E0] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <QrCode className="w-4 h-4" />
+                    <span>Émettre un billet QR</span>
+                  </button>
+                )}
+                {canAccessSection(currentUser, 'cashier') &&
+                  selectedVisitFinancials.balanceDue > 0 &&
+                  onNavigate && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const targetId = selectedVisit.id;
+                        setSelectedVisitId(null);
+                        onNavigate('cashier', { openModal: 'pay-visit', searchId: targetId });
+                      }}
+                      className="min-h-[40px] px-3.5 rounded-[10px] bg-[#0E5A33] hover:bg-[#0A3F25] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Wallet className="w-4 h-4" />
+                      <span>
+                        Encaisser ({formatCurrency(selectedVisitFinancials.balanceDue, currency)})
+                      </span>
+                    </button>
+                  )}
+              </div>
             )}
 
             {/* Motivated Correction (Responsable / Admin only) */}

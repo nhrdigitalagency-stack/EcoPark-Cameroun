@@ -239,6 +239,7 @@ interface ParkStoreContextValue {
   // Auth
   login: (identifier: string, password: string) => ActionResult<StaffUser>;
   logout: () => void;
+  requestPasswordReset: (email: string) => ActionResult;
   updateOwnProfile: (fullName: string, phone: string, newPassword?: string) => ActionResult;
   // Visitors & Movements
   registerEntry: (input: RegisterEntryInput) => ActionResult<{ visit: Visit; ticket?: Ticket }>;
@@ -780,6 +781,52 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
       // ignore
     }
   }, [currentUser]);
+
+  const requestPasswordReset = useCallback(
+    (email: string): ActionResult => {
+      const cleaned = email.trim().toLowerCase();
+      if (!cleaned || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleaned)) {
+        return { ok: false, message: 'Veuillez saisir une adresse e-mail professionnelle valide.' };
+      }
+      const matched = state.users.find(
+        (u) => u.email.toLowerCase() === cleaned || u.username.toLowerCase() === cleaned
+      );
+      setState((prev) => {
+        const next: ParkStateSnapshot = {
+          ...prev,
+          notifications: [...prev.notifications],
+          auditLogs: [...prev.auditLogs],
+        };
+        pushNotification(
+          next,
+          ['admin'],
+          'systeme',
+          `Demande de réinitialisation de mot de passe`,
+          matched
+            ? `L’utilisateur ${matched.fullName} (${matched.email}) a demandé une réinitialisation de son mot de passe depuis l’écran de connexion.`
+            : `Demande de réinitialisation soumise pour l’adresse « ${cleaned} » (compte non trouvé ou inactif).`,
+          'user',
+          matched?.id ?? cleaned
+        );
+        appendAudit(
+          next,
+          matched ?? null,
+          'PASSWORD_RESET_REQUEST',
+          'auth',
+          matched?.id ?? cleaned,
+          'succes',
+          `Demande de réinitialisation soumise pour ${cleaned}`
+        );
+        return next;
+      });
+      return {
+        ok: true,
+        message:
+          'Demande transmise à l’administrateur EcoPark Cameroun. Vous serez recontacté avec un mot de passe temporaire.',
+      };
+    },
+    [state.users]
+  );
 
   const updateOwnProfile = useCallback(
     (fullName: string, phone: string, newPassword?: string): ActionResult => {
@@ -1596,7 +1643,10 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
 
   const reprintTicket = useCallback(
     (ticketId: string): ActionResult<Ticket> => {
-      if (!currentUser || !PERMISSIONS.canIssueTicket(currentUser)) {
+      if (
+        !currentUser ||
+        (!PERMISSIONS.canIssueTicket(currentUser) && !PERMISSIONS.canValidateTicket(currentUser))
+      ) {
         return { ok: false, message: 'Droits insuffisants pour réimprimer.' };
       }
       const ticket = state.tickets.find((t) => t.id === ticketId);
@@ -1802,7 +1852,7 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
           linkedVisitId = visitId;
           const srv = next.services.find((s) => s.id === ticket.serviceId);
           const item: LineItem = {
-            serviceId: srv?.id ?? 'srv-entree-adulte',
+            serviceId: srv?.id ?? ticket.serviceId ?? 'entree-generale',
             serviceName: ticket.serviceName,
             quantity: ticket.persons,
             unitPrice: srv?.unitPrice ?? 0,
@@ -2972,12 +3022,18 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
   const retrySyncOp = useCallback(
     (clientOpId: string): ActionResult => {
       if (isOffline) return { ok: false, message: 'Reconnectez-vous avant de synchroniser.' };
+      const existing = outbox.find((o) => o.clientOpId === clientOpId);
+      if (!existing) return { ok: false, message: 'Opération introuvable dans la file.' };
       setOutbox((prev) =>
-        prev.map((o) => (o.clientOpId === clientOpId ? { ...o, status: 'pending' } : o))
+        prev.map((o) =>
+          o.clientOpId === clientOpId
+            ? { ...o, status: 'pending', errorCode: undefined, errorMessage: undefined }
+            : o
+        )
       );
-      return { ok: true, message: 'Opération remise en file d’attente.' };
+      return { ok: true, message: 'Opération remise en file — synchronisation automatique en cours.' };
     },
-    [isOffline]
+    [isOffline, outbox]
   );
 
   const forceSyncOp = useCallback(
@@ -3661,6 +3717,7 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
     userNotifications,
     login,
     logout,
+    requestPasswordReset,
     updateOwnProfile,
     registerEntry,
     registerExit,

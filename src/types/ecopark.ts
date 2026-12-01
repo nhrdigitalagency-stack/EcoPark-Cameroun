@@ -321,7 +321,8 @@ export interface ParkNotification {
     | 'ecart_caisse'
     | 'capacite_atteinte'
     | 'remboursement_en_attente'
-    | 'synchro_conflit';
+    | 'synchro_conflit'
+    | 'systeme';
   title: string;
   body: string;
   entityType: string;

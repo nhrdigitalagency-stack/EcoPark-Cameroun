@@ -16,10 +16,12 @@ import {
   CheckCircle2,
   AlertCircle,
   RefreshCw,
+  CloudDownload,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Modal } from '../../components/ui/Modal';
 import { StatusText } from '../../components/ui/StatusIndicator';
+import type { ParkStateSnapshot } from '../../data/seed';
 import { PAYMENT_METHOD_LABELS, SERVICE_CATEGORY_LABELS } from '../../lib/exports';
 import { formatCurrency, formatDateTime } from '../../lib/format';
 import { useParkStore } from '../../store/ParkStoreContext';
@@ -44,6 +46,7 @@ export function SettingsView() {
     updateService,
     anonymizeOldCustomers,
     restoreBackup,
+    replaceStateFromCloud,
     resetDemoData,
   } = useParkStore();
   const backupInputRef = useRef<HTMLInputElement | null>(null);
@@ -61,7 +64,13 @@ export function SettingsView() {
     missingSecrets: string[];
   } | null>(null);
   const [cloudLoading, setCloudLoading] = useState(false);
+  const [cloudActionBusy, setCloudActionBusy] = useState<null | 'push' | 'pull' | 'r2' | 'email'>(null);
   const [testEmailAddr, setTestEmailAddr] = useState(state.settings.email);
+
+  useEffect(() => {
+    setForm(state.settings);
+    setTestEmailAddr((prev) => prev || state.settings.email);
+  }, [state.settings]);
 
   const loadCloudStatus = async () => {
     setCloudLoading(true);
@@ -96,6 +105,7 @@ export function SettingsView() {
   const [srvPresence, setSrvPresence] = useState(true);
   const [srvReqRes, setSrvReqRes] = useState(false);
   const [srvCapDay, setSrvCapDay] = useState<string>('');
+  const [srvCapSlot, setSrvCapSlot] = useState<string>('');
   const [srvConditions, setSrvConditions] = useState('');
   const [srvActive, setSrvActive] = useState(true);
   const [priceReason, setPriceReason] = useState('');
@@ -125,6 +135,7 @@ export function SettingsView() {
     setSrvPresence(false);
     setSrvReqRes(false);
     setSrvCapDay('');
+    setSrvCapSlot('');
     setSrvConditions('');
     setNewServiceOpen(true);
   };
@@ -139,6 +150,7 @@ export function SettingsView() {
     setSrvPresence(s.countsForPresence);
     setSrvReqRes(s.requiresReservation);
     setSrvCapDay(s.capacityPerDay ? String(s.capacityPerDay) : '');
+    setSrvCapSlot(s.capacityPerSlot ? String(s.capacityPerSlot) : '');
     setSrvConditions(s.conditions);
     setSrvActive(s.isActive);
     setPriceReason('');
@@ -154,7 +166,7 @@ export function SettingsView() {
       unitPrice: srvPrice,
       countsForPresence: srvPresence,
       capacityPerDay: srvCapDay ? parseInt(srvCapDay, 10) : null,
-      capacityPerSlot: null,
+      capacityPerSlot: srvCapSlot ? parseInt(srvCapSlot, 10) : null,
       requiresReservation: srvReqRes,
       conditions: srvConditions,
     });
@@ -178,6 +190,7 @@ export function SettingsView() {
         unitPrice: srvPrice,
         countsForPresence: srvPresence,
         capacityPerDay: srvCapDay ? parseInt(srvCapDay, 10) : null,
+        capacityPerSlot: srvCapSlot ? parseInt(srvCapSlot, 10) : null,
         requiresReservation: srvReqRes,
         conditions: srvConditions,
         isActive: srvActive,
@@ -573,6 +586,7 @@ export function SettingsView() {
                     </td>
                     <td className="py-3.5 px-4 text-xs text-[#5F7367]">
                       {s.capacityPerDay ? `${s.capacityPerDay}/jour` : 'Illimitée'}
+                      {s.capacityPerSlot ? ` · ${s.capacityPerSlot}/créneau` : ''}
                       {s.requiresReservation ? ' · Rés. obligatoire' : ''}
                     </td>
                     <td className="py-3.5 px-4">
@@ -590,6 +604,21 @@ export function SettingsView() {
                     </td>
                   </tr>
                 ))}
+                {state.services.length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="py-10 text-center text-sm text-[#5F7367]">
+                      <div>Aucune prestation tarifaire n’est encore configurée.</div>
+                      <button
+                        type="button"
+                        onClick={openCreateService}
+                        className="mt-3 min-h-[38px] px-4 rounded-[10px] bg-[#0E5A33] hover:bg-[#0A3F25] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Plus className="w-4 h-4" />
+                        <span>Créer la première prestation</span>
+                      </button>
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
@@ -626,6 +655,13 @@ export function SettingsView() {
                     <td className="py-3 px-4 text-[#5F7367]">{h.changedByName}</td>
                   </tr>
                 ))}
+                {state.priceHistory.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="py-8 text-center text-sm text-[#5F7367]">
+                      Aucune modification de tarif enregistrée pour le moment.
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
@@ -683,22 +719,64 @@ export function SettingsView() {
                   <div>SUPABASE_SECRET_KEY</div>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={async () => {
-                  const resp = await fetch('/api/sync/supabase-push', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ snapshot: state }),
-                  });
-                  const json = (await resp.json()) as { ok?: boolean; message?: string };
-                  if (resp.ok && json.ok) toast.success(json.message || 'Synchronisé vers Supabase.');
-                  else toast.info(json.message || 'Configurez SUPABASE_URL et SUPABASE_SECRET_KEY.');
-                }}
-                className="w-full min-h-[40px] rounded-[10px] border border-[#0E5A33] text-[#0E5A33] hover:bg-[#E8F5E0] text-xs font-semibold cursor-pointer"
-              >
-                Tester synchronisation Supabase
-              </button>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={cloudActionBusy !== null}
+                  onClick={async () => {
+                    setCloudActionBusy('push');
+                    try {
+                      const resp = await fetch('/api/sync/supabase-push', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ snapshot: state }),
+                      });
+                      const json = (await resp.json()) as { ok?: boolean; message?: string };
+                      if (resp.ok && json.ok) toast.success(json.message || 'Synchronisé vers Supabase.');
+                      else toast.error(json.message || 'Configurez SUPABASE_URL et SUPABASE_SECRET_KEY.');
+                    } catch {
+                      toast.error('Impossible de joindre le serveur Supabase.');
+                    } finally {
+                      setCloudActionBusy(null);
+                    }
+                  }}
+                  className="w-full min-h-[40px] px-3 rounded-[10px] border border-[#0E5A33] text-[#0E5A33] hover:bg-[#E8F5E0] disabled:opacity-45 text-xs font-semibold cursor-pointer"
+                >
+                  {cloudActionBusy === 'push' ? 'Envoi…' : 'Envoyer vers Supabase'}
+                </button>
+                <button
+                  type="button"
+                  disabled={cloudActionBusy !== null}
+                  onClick={async () => {
+                    setCloudActionBusy('pull');
+                    try {
+                      const resp = await fetch('/api/sync/supabase-pull');
+                      const json = (await resp.json()) as {
+                        ok?: boolean;
+                        message?: string;
+                        snapshot?: ParkStateSnapshot | null;
+                      };
+                      if (!resp.ok || !json.ok) {
+                        toast.error(json.message || 'Impossible de lire depuis Supabase.');
+                      } else if (!json.snapshot) {
+                        toast.info('Aucune sauvegarde cloud trouvée dans Supabase.');
+                      } else {
+                        const res = replaceStateFromCloud(json.snapshot);
+                        if (res.ok) toast.success(res.message);
+                        else toast.error(res.message);
+                      }
+                    } catch {
+                      toast.error('Impossible de joindre le serveur Supabase.');
+                    } finally {
+                      setCloudActionBusy(null);
+                    }
+                  }}
+                  className="w-full min-h-[40px] px-3 rounded-[10px] border border-[#E2E8DF] text-[#14281D] hover:bg-[#F5F7F3] disabled:opacity-45 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <CloudDownload className="w-3.5 h-3.5" />
+                  <span>{cloudActionBusy === 'pull' ? 'Chargement…' : 'Charger'}</span>
+                </button>
+              </div>
             </div>
 
             {/* Cloudflare R2 card */}
@@ -733,27 +811,35 @@ export function SettingsView() {
               </div>
               <button
                 type="button"
+                disabled={cloudActionBusy !== null}
                 onClick={async () => {
-                  const contentBase64 = btoa(
-                    unescape(encodeURIComponent(JSON.stringify(state, null, 2)))
-                  );
-                  const resp = await fetch('/api/storage/archive', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                      folder: 'backups',
-                      filename: `ecopark-backup-${new Date().toISOString().slice(0, 10)}.json`,
-                      contentBase64,
-                      contentType: 'application/json',
-                    }),
-                  });
-                  const json = (await resp.json()) as { ok?: boolean; message?: string };
-                  if (resp.ok && json.ok) toast.success(json.message || 'Archive envoyée sur R2.');
-                  else toast.info(json.message || 'Configurez les clés S3 R2 dans les Secrets.');
+                  setCloudActionBusy('r2');
+                  try {
+                    const contentBase64 = btoa(
+                      unescape(encodeURIComponent(JSON.stringify(state, null, 2)))
+                    );
+                    const resp = await fetch('/api/storage/archive', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({
+                        folder: 'backups',
+                        filename: `ecopark-backup-${new Date().toISOString().slice(0, 10)}.json`,
+                        contentBase64,
+                        contentType: 'application/json',
+                      }),
+                    });
+                    const json = (await resp.json()) as { ok?: boolean; message?: string };
+                    if (resp.ok && json.ok) toast.success(json.message || 'Archive envoyée sur R2.');
+                    else toast.error(json.message || 'Configurez les clés S3 R2 dans les Secrets.');
+                  } catch {
+                    toast.error('Impossible de joindre le service Cloudflare R2.');
+                  } finally {
+                    setCloudActionBusy(null);
+                  }
                 }}
-                className="w-full min-h-[40px] rounded-[10px] border border-[#0E5A33] text-[#0E5A33] hover:bg-[#E8F5E0] text-xs font-semibold cursor-pointer"
+                className="w-full min-h-[40px] rounded-[10px] border border-[#0E5A33] text-[#0E5A33] hover:bg-[#E8F5E0] disabled:opacity-45 text-xs font-semibold cursor-pointer"
               >
-                Archiver sauvegarde sur R2
+                {cloudActionBusy === 'r2' ? 'Archivage en cours…' : 'Archiver sauvegarde sur R2'}
               </button>
             </div>
 
@@ -792,30 +878,43 @@ export function SettingsView() {
               </div>
               <button
                 type="button"
+                disabled={cloudActionBusy !== null}
                 onClick={async () => {
-                  const resp = await fetch('/api/emails/send-ticket', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                      to: testEmailAddr,
-                      customerName: 'Test Direction EcoPark',
-                      reservationRef: 'RES-TEST-001',
-                      ticketRef: 'TKT-TEST-001',
-                      validDate: new Date().toISOString().slice(0, 10),
-                      timeSlot: 'Matin (08:00 – 12:00)',
-                      persons: 2,
-                      expectedAmountFormatted: formatCurrency(5000, currency),
-                      depositPaidFormatted: formatCurrency(1500, currency),
-                      parkName: state.settings.parkName,
-                    }),
-                  });
-                  const json = (await resp.json()) as { ok?: boolean; message?: string };
-                  if (resp.ok && json.ok) toast.success(json.message || 'E-mail de test envoyé.');
-                  else toast.info(json.message || 'Ajoutez RESEND_API_KEY dans les Secrets.');
+                  const target = testEmailAddr.trim();
+                  if (!target || !target.includes('@')) {
+                    toast.error('Veuillez saisir une adresse e-mail valide pour le test.');
+                    return;
+                  }
+                  setCloudActionBusy('email');
+                  try {
+                    const resp = await fetch('/api/emails/send-ticket', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({
+                        to: target,
+                        customerName: 'Test Direction EcoPark',
+                        reservationRef: 'RES-TEST-001',
+                        ticketRef: 'TKT-TEST-001',
+                        validDate: new Date().toISOString().slice(0, 10),
+                        timeSlot: 'Matin (08:00 – 12:00)',
+                        persons: 2,
+                        expectedAmountFormatted: formatCurrency(5000, currency),
+                        depositPaidFormatted: formatCurrency(1500, currency),
+                        parkName: state.settings.parkName,
+                      }),
+                    });
+                    const json = (await resp.json()) as { ok?: boolean; message?: string };
+                    if (resp.ok && json.ok) toast.success(json.message || 'E-mail de test envoyé.');
+                    else toast.error(json.message || 'Ajoutez RESEND_API_KEY dans les Secrets.');
+                  } catch {
+                    toast.error('Impossible de joindre le service d’envoi Resend.');
+                  } finally {
+                    setCloudActionBusy(null);
+                  }
                 }}
-                className="w-full min-h-[40px] rounded-[10px] border border-[#0E5A33] text-[#0E5A33] hover:bg-[#E8F5E0] text-xs font-semibold cursor-pointer"
+                className="w-full min-h-[40px] rounded-[10px] border border-[#0E5A33] text-[#0E5A33] hover:bg-[#E8F5E0] disabled:opacity-45 text-xs font-semibold cursor-pointer"
               >
-                Envoyer un e-mail test
+                {cloudActionBusy === 'email' ? 'Envoi en cours…' : 'Envoyer un e-mail test'}
               </button>
             </div>
           </div>
@@ -928,6 +1027,36 @@ export function SettingsView() {
               />
             </div>
           )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="s-cap-slot" className="block text-xs font-semibold text-[#14281D] mb-1">
+                Capacité / créneau (optionnel)
+              </label>
+              <input
+                id="s-cap-slot"
+                type="number"
+                min={1}
+                value={srvCapSlot}
+                onChange={(e) => setSrvCapSlot(e.target.value)}
+                placeholder="Illimitée"
+                className="w-full min-h-[40px] px-3 rounded-[10px] border border-[#E2E8DF] font-mono text-sm"
+              />
+            </div>
+            <div>
+              <label htmlFor="s-cond" className="block text-xs font-semibold text-[#14281D] mb-1">
+                Conditions / validité (optionnel)
+              </label>
+              <input
+                id="s-cond"
+                type="text"
+                value={srvConditions}
+                onChange={(e) => setSrvConditions(e.target.value)}
+                placeholder="Ex : Valable 1 jour, enfants accompagnés"
+                className="w-full min-h-[40px] px-3 rounded-[10px] border border-[#E2E8DF] text-sm"
+              />
+            </div>
+          </div>
 
           <div>
             <label htmlFor="s-desc" className="block text-xs font-semibold text-[#14281D] mb-1">

@@ -9,7 +9,7 @@ interface LoginViewProps {
 }
 
 export function LoginView({ onOpenPublicPortal }: LoginViewProps) {
-  const { state, login } = useParkStore();
+  const { state, login, requestPasswordReset } = useParkStore();
   const [mode, setMode] = useState<'login' | 'forgot' | 'forgot_sent'>('login');
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
@@ -28,7 +28,12 @@ export function LoginView({ onOpenPublicPortal }: LoginViewProps) {
 
   const handleForgotSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!resetEmail.trim()) return;
+    setError(null);
+    const res = requestPasswordReset(resetEmail);
+    if (!res.ok) {
+      setError(res.message);
+      return;
+    }
     setMode('forgot_sent');
   };
 
@@ -193,6 +198,14 @@ export function LoginView({ onOpenPublicPortal }: LoginViewProps) {
 
             {mode === 'forgot' && (
               <form onSubmit={handleForgotSubmit} className="space-y-4">
+                {error && (
+                  <div
+                    role="alert"
+                    className="p-3 rounded-[10px] bg-red-50 border border-red-200 text-xs text-[#DC2626]"
+                  >
+                    {error}
+                  </div>
+                )}
                 <div>
                   <label htmlFor="reset-email" className="block text-sm font-medium text-[#14281D] mb-1.5">
                     Adresse e-mail professionnelle

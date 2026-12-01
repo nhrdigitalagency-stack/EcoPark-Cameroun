@@ -49,7 +49,7 @@ export function GateKioskView({ onExitKiosk }: GateKioskViewProps) {
   const today = getTodayYmd(tz);
 
   const [scanInput, setScanInput] = useState('');
-  const [personsToAdmit, setPersonsToAdmit] = useState<number>(1);
+  const [personsToAdmit, setPersonsToAdmit] = useState<string>('');
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [cameraActive, setCameraActive] = useState<boolean>(false);
   const [clock, setClock] = useState<string>(() =>
@@ -124,7 +124,10 @@ export function GateKioskView({ onExitKiosk }: GateKioskViewProps) {
   const runScan = (rawValue: string) => {
     const clean = rawValue.trim();
     if (!clean) return;
-    const res = validateTicket(clean, personsToAdmit);
+    const parsedCount = personsToAdmit.trim() ? parseInt(personsToAdmit.trim(), 10) : undefined;
+    const countToPass =
+      parsedCount && Number.isFinite(parsedCount) && parsedCount > 0 ? parsedCount : undefined;
+    const res = validateTicket(clean, countToPass);
     const ok = res.code === 'OK' || res.code === 'PARTIAL_OK';
     playGateTone(ok);
     if (typeof navigator !== 'undefined' && navigator.vibrate) {
@@ -135,6 +138,7 @@ export function GateKioskView({ onExitKiosk }: GateKioskViewProps) {
       at: new Date().toISOString(),
     });
     setScanInput('');
+    setPersonsToAdmit('');
     setTimeout(() => inputRef.current?.focus(), 40);
   };
 
@@ -390,8 +394,10 @@ export function GateKioskView({ onExitKiosk }: GateKioskViewProps) {
                 min={1}
                 max={100}
                 value={personsToAdmit}
-                onChange={(e) => setPersonsToAdmit(Math.max(1, parseInt(e.target.value || '1', 10)))}
-                className="w-20 min-h-[54px] px-2 rounded-[12px] bg-white text-[#14281D] text-base font-mono text-center"
+                placeholder="Auto"
+                title="Laisser vide (Auto) pour admettre toutes les personnes restantes du billet, ou saisir un nombre pour une admission partielle."
+                onChange={(e) => setPersonsToAdmit(e.target.value)}
+                className="w-20 min-h-[54px] px-2 rounded-[12px] bg-white text-[#14281D] text-sm font-mono text-center placeholder:text-[#5F7367]"
               />
               <button
                 type="submit"

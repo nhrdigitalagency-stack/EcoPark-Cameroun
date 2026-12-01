@@ -26,11 +26,16 @@ import { useParkStore } from '../../store/ParkStoreContext';
 import type { Payment, PaymentMethod, PaymentPurpose } from '../../types/ecopark';
 
 interface CashierViewProps {
+  initialOpenModal?: string;
   initialSearch?: string;
   onClearInitial?: () => void;
 }
 
-export function CashierView({ initialSearch, onClearInitial }: CashierViewProps) {
+export function CashierView({
+  initialOpenModal,
+  initialSearch,
+  onClearInitial,
+}: CashierViewProps) {
   const {
     state,
     currentUser,
@@ -56,15 +61,10 @@ export function CashierView({ initialSearch, onClearInitial }: CashierViewProps)
   const [refundTarget, setRefundTarget] = useState<Payment | null>(null);
   const [cancelTarget, setCancelTarget] = useState<Payment | null>(null);
   const [rejectTarget, setRejectTarget] = useState<Payment | null>(null);
-  const [ledgerQuery, setLedgerQuery] = useState(initialSearch ?? '');
+  const [ledgerQuery, setLedgerQuery] = useState(
+    initialOpenModal ? '' : (initialSearch ?? '')
+  );
   const [methodFilter, setMethodFilter] = useState<string>('all');
-
-  useEffect(() => {
-    if (initialSearch) {
-      setLedgerQuery(initialSearch);
-      onClearInitial?.();
-    }
-  }, [initialSearch, onClearInitial]);
 
   // Forms
   const [openingFloat, setOpeningFloat] = useState(30000);
@@ -74,10 +74,23 @@ export function CashierView({ initialSearch, onClearInitial }: CashierViewProps)
   const [targetType, setTargetType] = useState<'visit' | 'reservation' | 'service'>('visit');
   const [targetId, setTargetId] = useState('');
   const [purpose, setPurpose] = useState<PaymentPurpose>('paiement_complet');
-  const [method, setMethod] = useState<PaymentMethod>('especes');
+  const [method, setMethod] = useState<PaymentMethod>(
+    () => state.settings.activePaymentMethods[0] ?? 'especes'
+  );
   const [amount, setAmount] = useState(0);
   const [providerRef, setProviderRef] = useState('');
   const [payNotes, setPayNotes] = useState('');
+
+  const activeServices = useMemo(() => state.services.filter((s) => s.isActive), [state.services]);
+
+  useEffect(() => {
+    if (
+      state.settings.activePaymentMethods.length > 0 &&
+      !state.settings.activePaymentMethods.includes(method)
+    ) {
+      setMethod(state.settings.activePaymentMethods[0]);
+    }
+  }, [state.settings.activePaymentMethods, method]);
 
   const [refundAmount, setRefundAmount] = useState(0);
   const [refundReason, setRefundReason] = useState('');
@@ -149,20 +162,91 @@ export function CashierView({ initialSearch, onClearInitial }: CashierViewProps)
       : null;
   }, [targetType, targetId, getVisitFinancials, getReservationFinancials, state.services]);
 
+  // Visible cash sessions: own for cashier, all for admin/responsable
+  const visibleCashSessions = useMemo(() => {
+    if (!currentUser) return [];
+    if (currentUser.roles.includes('admin') || currentUser.roles.includes('responsable')) {
+      return state.cashSessions;
+    }
+    return state.cashSessions.filter((s) => s.agentId === currentUser.id);
+  }, [state.cashSessions, currentUser]);
+
+  // Handle cross-module deep link from VisitorsView / ReservationsView / Global Search
+  useEffect(() => {
+    if (initialOpenModal === 'pay-visit' && initialSearch) {
+      const targetVisit = state.visits.find((v) => v.id === initialSearch);
+      if (targetVisit) {
+        if (!activeUserCashSession) {
+          toast.info('Ouvrez d’abord votre session de caisse pour encaisser ce dossier.');
+          setOpenModal(true);
+        } else {
+          const fin = getVisitFinancials(targetVisit.id);
+          setTargetType('visit');
+          setTargetId(targetVisit.id);
+          setAmount(fin.balanceDue);
+          setPurpose(fin.paidNet > 0 ? 'solde' : 'paiement_complet');
+          setProviderRef('');
+          setPayNotes('');
+          setPayModal(true);
+        }
+      }
+      onClearInitial?.();
+      return;
+    }
+    if (initialOpenModal === 'pay-reservation' && initialSearch) {
+      const targetRes = state.reservations.find((r) => r.id === initialSearch);
+      if (targetRes) {
+        if (!activeUserCashSession) {
+          toast.info('Ouvrez d’abord votre session de caisse pour encaisser cette réservation.');
+          setOpenModal(true);
+        } else {
+          const fin = getReservationFinancials(targetRes.id);
+          setTargetType('reservation');
+          setTargetId(targetRes.id);
+          setAmount(fin.balanceDue);
+          setPurpose(fin.paidNet > 0 ? 'solde' : targetRes.depositExpected > 0 ? 'acompte' : 'paiement_complet');
+          setProviderRef('');
+          setPayNotes('');
+          setPayModal(true);
+        }
+      }
+      onClearInitial?.();
+      return;
+    }
+    if (initialSearch) {
+      setLedgerQuery(initialSearch);
+      onClearInitial?.();
+    }
+  }, [
+    initialOpenModal,
+    initialSearch,
+    activeUserCashSession,
+    state.visits,
+    state.reservations,
+    getVisitFinancials,
+    getReservationFinancials,
+    onClearInitial,
+  ]);
+
   const openNewPaymentModal = () => {
     const firstUnpaidVisit = visitsWithBalance.find((x) => x.fin.balanceDue > 0);
+    const firstUnpaidRes = reservationsWithBalance.find((x) => x.fin.balanceDue > 0);
     if (firstUnpaidVisit) {
       setTargetType('visit');
       setTargetId(firstUnpaidVisit.visit.id);
       setAmount(firstUnpaidVisit.fin.balanceDue);
-    } else if (reservationsWithBalance[0]) {
+    } else if (firstUnpaidRes) {
       setTargetType('reservation');
-      setTargetId(reservationsWithBalance[0].res.id);
-      setAmount(reservationsWithBalance[0].fin.balanceDue);
-    } else if (state.services[0]) {
+      setTargetId(firstUnpaidRes.res.id);
+      setAmount(firstUnpaidRes.fin.balanceDue);
+    } else if (activeServices[0]) {
       setTargetType('service');
-      setTargetId(state.services[0].id);
-      setAmount(state.services[0].unitPrice);
+      setTargetId(activeServices[0].id);
+      setAmount(activeServices[0].unitPrice);
+    } else {
+      setTargetType('visit');
+      setTargetId('');
+      setAmount(0);
     }
     setProviderRef('');
     setPayNotes('');
@@ -386,7 +470,7 @@ export function CashierView({ initialSearch, onClearInitial }: CashierViewProps)
                       -{formatCurrency(rf.amount, rf.currency)}
                     </span>
                     {PERMISSIONS.canApproveRefund(currentUser) && (
-                      <>
+                      <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
                           disabled={isSelf}
@@ -413,7 +497,12 @@ export function CashierView({ initialSearch, onClearInitial }: CashierViewProps)
                           <XCircle className="w-3.5 h-3.5" />
                           <span>Refuser</span>
                         </button>
-                      </>
+                        {isSelf && (
+                          <span className="text-[11px] text-[#B45309]">
+                            Règle R7 : validation requise par un autre responsable
+                          </span>
+                        )}
+                      </div>
                     )}
                   </div>
                 </div>
@@ -476,8 +565,15 @@ export function CashierView({ initialSearch, onClearInitial }: CashierViewProps)
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E2E8DF] text-sm">
-              {visiblePayments.map((p) => {
-                const isCredit = p.kind === 'encaissement';
+              {visiblePayments.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-8 px-4 text-center text-xs text-[#5F7367]">
+                    Aucun paiement enregistré pour ces critères.
+                  </td>
+                </tr>
+              ) : (
+                visiblePayments.map((p) => {
+                  const isCredit = p.kind === 'encaissement';
                 return (
                   <tr key={p.id} className="hover:bg-[#F5F7F3]/60 transition-colors">
                     <td className="py-3.5 px-4 font-mono text-xs whitespace-nowrap">
@@ -556,7 +652,8 @@ export function CashierView({ initialSearch, onClearInitial }: CashierViewProps)
                     </td>
                   </tr>
                 );
-              })}
+              })
+              )}
             </tbody>
           </table>
         </div>
@@ -581,38 +678,46 @@ export function CashierView({ initialSearch, onClearInitial }: CashierViewProps)
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E2E8DF] text-xs">
-              {state.cashSessions.map((s) => (
-                <tr key={s.id} className="hover:bg-[#F5F7F3]/50">
-                  <td className="py-3 px-4 font-mono font-semibold text-[#0E5A33]">{s.ref}</td>
-                  <td className="py-3 px-4 font-medium text-[#14281D]">{s.agentName}</td>
-                  <td className="py-3 px-4 text-[#5F7367] tabular-nums">
-                    <div>Ouv. : {formatDateTime(s.openedAt, tz)}</div>
-                    <div>Clôt. : {s.closedAt ? formatDateTime(s.closedAt, tz) : 'En cours'}</div>
-                  </td>
-                  <td className="py-3 px-4 text-right font-mono tabular-nums">
-                    {formatCurrency(s.openingFloat, currency)}
-                  </td>
-                  <td className="py-3 px-4 text-right font-mono tabular-nums">
-                    {s.expectedCash !== null ? formatCurrency(s.expectedCash, currency) : '—'}
-                  </td>
-                  <td className="py-3 px-4 text-right font-mono tabular-nums">
-                    {s.countedCash !== null ? formatCurrency(s.countedCash, currency) : '—'}
-                  </td>
-                  <td
-                    className={`py-3 px-4 text-right font-mono font-bold tabular-nums ${
-                      s.variance === null
-                        ? 'text-[#5F7367]'
-                        : Math.abs(s.variance) > state.settings.cashVarianceThreshold
-                        ? 'text-[#DC2626]'
-                        : s.variance === 0
-                        ? 'text-[#16A34A]'
-                        : 'text-[#D97706]'
-                    }`}
-                  >
-                    {s.variance !== null ? formatCurrency(s.variance, currency) : 'Ouverte'}
+              {visibleCashSessions.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-8 px-4 text-center text-xs text-[#5F7367]">
+                    Aucune session de caisse enregistrée pour le moment.
                   </td>
                 </tr>
-              ))}
+              ) : (
+                visibleCashSessions.map((s) => (
+                  <tr key={s.id} className="hover:bg-[#F5F7F3]/50">
+                    <td className="py-3 px-4 font-mono font-semibold text-[#0E5A33]">{s.ref}</td>
+                    <td className="py-3 px-4 font-medium text-[#14281D]">{s.agentName}</td>
+                    <td className="py-3 px-4 text-[#5F7367] tabular-nums">
+                      <div>Ouv. : {formatDateTime(s.openedAt, tz)}</div>
+                      <div>Clôt. : {s.closedAt ? formatDateTime(s.closedAt, tz) : 'En cours'}</div>
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono tabular-nums">
+                      {formatCurrency(s.openingFloat, currency)}
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono tabular-nums">
+                      {s.expectedCash !== null ? formatCurrency(s.expectedCash, currency) : '—'}
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono tabular-nums">
+                      {s.countedCash !== null ? formatCurrency(s.countedCash, currency) : '—'}
+                    </td>
+                    <td
+                      className={`py-3 px-4 text-right font-mono font-bold tabular-nums ${
+                        s.variance === null
+                          ? 'text-[#5F7367]'
+                          : Math.abs(s.variance) > state.settings.cashVarianceThreshold
+                          ? 'text-[#DC2626]'
+                          : s.variance === 0
+                          ? 'text-[#16A34A]'
+                          : 'text-[#D97706]'
+                      }`}
+                    >
+                      {s.variance !== null ? formatCurrency(s.variance, currency) : 'Ouverte'}
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>
@@ -778,15 +883,20 @@ export function CashierView({ initialSearch, onClearInitial }: CashierViewProps)
                 type="button"
                 onClick={() => {
                   setTargetType(t);
-                  if (t === 'visit' && visitsWithBalance[0]) {
-                    setTargetId(visitsWithBalance[0].visit.id);
-                    setAmount(visitsWithBalance[0].fin.balanceDue);
-                  } else if (t === 'reservation' && reservationsWithBalance[0]) {
-                    setTargetId(reservationsWithBalance[0].res.id);
-                    setAmount(reservationsWithBalance[0].fin.balanceDue);
-                  } else if (t === 'service' && state.services[0]) {
-                    setTargetId(state.services[0].id);
-                    setAmount(state.services[0].unitPrice);
+                  if (t === 'visit') {
+                    const first = visitsWithBalance.find((x) => x.fin.balanceDue > 0) ?? visitsWithBalance[0];
+                    setTargetId(first?.visit.id ?? '');
+                    setAmount(first?.fin.balanceDue ?? 0);
+                  } else if (t === 'reservation') {
+                    const first =
+                      reservationsWithBalance.find((x) => x.fin.balanceDue > 0) ??
+                      reservationsWithBalance[0];
+                    setTargetId(first?.res.id ?? '');
+                    setAmount(first?.fin.balanceDue ?? 0);
+                  } else {
+                    const first = activeServices[0];
+                    setTargetId(first?.id ?? '');
+                    setAmount(first?.unitPrice ?? 0);
                   }
                 }}
                 className={`min-h-[36px] rounded-[8px] text-xs font-semibold cursor-pointer ${
@@ -816,32 +926,48 @@ export function CashierView({ initialSearch, onClearInitial }: CashierViewProps)
                   const found = reservationsWithBalance.find((x) => x.res.id === id);
                   if (found) setAmount(found.fin.balanceDue);
                 } else {
-                  const found = state.services.find((x) => x.id === id);
+                  const found = activeServices.find((x) => x.id === id);
                   if (found) setAmount(found.unitPrice);
                 }
               }}
               className="w-full min-h-[42px] px-3 rounded-[10px] border border-[#E2E8DF] text-sm bg-white"
             >
               {targetType === 'visit' &&
-                visitsWithBalance.map(({ visit, fin }) => (
-                  <option key={visit.id} value={visit.id}>
-                    {visit.ref} — {visit.customerName} (Reste dû : {formatCurrency(fin.balanceDue, currency)})
+                (visitsWithBalance.length === 0 ? (
+                  <option value="" disabled>
+                    Aucune visite disponible
                   </option>
+                ) : (
+                  visitsWithBalance.map(({ visit, fin }) => (
+                    <option key={visit.id} value={visit.id}>
+                      {visit.ref} — {visit.customerName} (Reste dû : {formatCurrency(fin.balanceDue, currency)})
+                    </option>
+                  ))
                 ))}
               {targetType === 'reservation' &&
-                reservationsWithBalance.map(({ res, fin }) => (
-                  <option key={res.id} value={res.id}>
-                    {res.ref} — {res.customerName} (Reste dû : {formatCurrency(fin.balanceDue, currency)})
+                (reservationsWithBalance.length === 0 ? (
+                  <option value="" disabled>
+                    Aucune réservation disponible
                   </option>
+                ) : (
+                  reservationsWithBalance.map(({ res, fin }) => (
+                    <option key={res.id} value={res.id}>
+                      {res.ref} — {res.customerName} (Reste dû : {formatCurrency(fin.balanceDue, currency)})
+                    </option>
+                  ))
                 ))}
               {targetType === 'service' &&
-                state.services
-                  .filter((s) => s.isActive)
-                  .map((s) => (
+                (activeServices.length === 0 ? (
+                  <option value="" disabled>
+                    Aucune prestation active configurée
+                  </option>
+                ) : (
+                  activeServices.map((s) => (
                     <option key={s.id} value={s.id}>
                       {s.code} — {s.name} ({formatCurrency(s.unitPrice, currency)})
                     </option>
-                  ))}
+                  ))
+                ))}
             </select>
           </div>
 
@@ -924,6 +1050,20 @@ export function CashierView({ initialSearch, onClearInitial }: CashierViewProps)
             )}
           </div>
 
+          <div>
+            <label htmlFor="pay-notes" className="block text-xs font-semibold text-[#14281D] mb-1">
+              Notes de caisse (optionnel)
+            </label>
+            <input
+              id="pay-notes"
+              type="text"
+              value={payNotes}
+              onChange={(e) => setPayNotes(e.target.value)}
+              placeholder="Ex : Règlement partiel groupe, billet remis au chauffeur…"
+              className="w-full min-h-[40px] px-3 rounded-[10px] border border-[#E2E8DF] text-sm"
+            />
+          </div>
+
           <div className="flex justify-end gap-2 pt-3 border-t border-[#E2E8DF]">
             <button
               type="button"
@@ -934,7 +1074,8 @@ export function CashierView({ initialSearch, onClearInitial }: CashierViewProps)
             </button>
             <button
               type="submit"
-              className="min-h-[42px] px-5 rounded-[10px] bg-[#0E5A33] hover:bg-[#0A3F25] text-white text-sm font-semibold cursor-pointer"
+              disabled={!targetId}
+              className="min-h-[42px] px-5 rounded-[10px] bg-[#0E5A33] hover:bg-[#0A3F25] disabled:opacity-40 text-white text-sm font-semibold cursor-pointer"
             >
               Valider et télécharger le reçu
             </button>

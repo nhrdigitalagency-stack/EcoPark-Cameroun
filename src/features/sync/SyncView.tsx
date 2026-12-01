@@ -291,6 +291,9 @@ export function SyncView() {
                     {op.opType} · par {op.createdByName} · {formatDateTime(op.createdAt, tz)} · UUID{' '}
                     <span className="font-mono">{op.clientOpId.slice(0, 8)}</span>
                   </div>
+                  {op.errorMessage && (
+                    <div className="text-[#DC2626] font-medium">Conflit : {op.errorMessage}</div>
+                  )}
                   {op.resolutionNote && (
                     <div className="text-[#0E5A33] font-medium">{op.resolutionNote}</div>
                   )}
@@ -311,15 +314,13 @@ export function SyncView() {
                       />
                       <button
                         type="button"
+                        disabled={isOffline}
                         onClick={() => {
                           const res = retrySyncOp(op.clientOpId);
                           if (!res.ok) toast.error(res.message);
-                          else {
-                            syncOutbox();
-                            toast.success('Synchronisation relancée.');
-                          }
+                          else toast.success(res.message);
                         }}
-                        className="px-2.5 py-1.5 rounded-[8px] border border-[#E2E8DF] font-semibold cursor-pointer"
+                        className="px-2.5 py-1.5 rounded-[8px] border border-[#E2E8DF] hover:bg-[#F5F7F3] disabled:opacity-45 font-semibold cursor-pointer"
                       >
                         Réessayer
                       </button>

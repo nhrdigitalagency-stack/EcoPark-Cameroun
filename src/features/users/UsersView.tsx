@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { UserPlus, Edit3, Shield } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { UserPlus, Edit3, Shield, Search } from 'lucide-react';
 import { toast } from 'sonner';
 import { Modal } from '../../components/ui/Modal';
 import { StatusText } from '../../components/ui/StatusIndicator';
@@ -16,6 +16,20 @@ export function UsersView() {
 
   const [createOpen, setCreateOpen] = useState(false);
   const [editUser, setEditUser] = useState<StaffUser | null>(null);
+  const [userQuery, setUserQuery] = useState('');
+
+  const filteredUsers = useMemo(() => {
+    const q = userQuery.trim().toLowerCase();
+    if (!q) return state.users;
+    return state.users.filter(
+      (u) =>
+        u.fullName.toLowerCase().includes(q) ||
+        u.username.toLowerCase().includes(q) ||
+        u.email.toLowerCase().includes(q) ||
+        u.phone.toLowerCase().includes(q) ||
+        u.roles.some((r) => ROLE_LABELS[r].toLowerCase().includes(q))
+    );
+  }, [state.users, userQuery]);
 
   // Create form
   const [fullName, setFullName] = useState('');
@@ -53,6 +67,7 @@ export function UsersView() {
     setUsername('');
     setEmail('');
     setPhone('');
+    setPassword('');
     setRoles(['reception']);
   };
 
@@ -113,6 +128,21 @@ export function UsersView() {
 
       {/* Staff Table */}
       <div className="bg-white rounded-[12px] border border-[#E2E8DF] overflow-hidden">
+        <div className="px-4 py-3 border-b border-[#E2E8DF] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="relative flex-1 max-w-md">
+            <Search className="w-4 h-4 text-[#5F7367] absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="search"
+              value={userQuery}
+              onChange={(e) => setUserQuery(e.target.value)}
+              placeholder="Rechercher par nom, identifiant, e-mail ou rôle…"
+              className="w-full min-h-[38px] pl-9 pr-3 rounded-[8px] border border-[#E2E8DF] text-xs"
+            />
+          </div>
+          <span className="text-xs font-mono text-[#5F7367]">
+            {filteredUsers.length} / {state.users.length} compte(s)
+          </span>
+        </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
@@ -126,7 +156,7 @@ export function UsersView() {
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E2E8DF] text-sm">
-              {state.users.map((u) => (
+              {filteredUsers.map((u) => (
                 <tr key={u.id} className="hover:bg-[#F5F7F3]/50">
                   <td className="py-3.5 px-4">
                     <div className="font-semibold text-[#14281D]">{u.fullName}</div>
@@ -157,6 +187,13 @@ export function UsersView() {
                   </td>
                 </tr>
               ))}
+              {filteredUsers.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="py-8 text-center text-sm text-[#5F7367]">
+                    Aucun collaborateur ne correspond à cette recherche.
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>
@@ -410,6 +447,13 @@ export function ProfileView() {
   const [fullName, setFullName] = useState(currentUser?.fullName ?? '');
   const [phone, setPhone] = useState(currentUser?.phone ?? '');
   const [newPassword, setNewPassword] = useState('');
+
+  useEffect(() => {
+    if (currentUser) {
+      setFullName(currentUser.fullName);
+      setPhone(currentUser.phone);
+    }
+  }, [currentUser?.id, currentUser?.fullName, currentUser?.phone]);
 
   if (!currentUser) return null;
 

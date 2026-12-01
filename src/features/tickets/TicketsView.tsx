@@ -63,8 +63,10 @@ export function TicketsView({ initialOpenModal, initialSearch, onClearInitial }:
   const tz = state.settings.timezone;
   const today = getTodayYmd(tz);
 
+  const activeServices = useMemo(() => state.services.filter((s) => s.isActive), [state.services]);
+
   const [activeTab, setActiveTab] = useState<'scanner' | 'list'>(
-    initialOpenModal === 'scanner' ? 'scanner' : 'list'
+    initialOpenModal === 'scanner' || !PERMISSIONS.canIssueTicket(currentUser) ? 'scanner' : 'list'
   );
   const [ticketQuery, setTicketQuery] = useState(initialSearch ?? '');
   const [ticketStatusFilter, setTicketStatusFilter] = useState<string>('all');
@@ -76,10 +78,20 @@ export function TicketsView({ initialOpenModal, initialSearch, onClearInitial }:
 
   // Issue ticket form
   const [holderLabel, setHolderLabel] = useState('');
-  const [serviceId, setServiceId] = useState(state.services[0]?.id ?? 'srv-entree-adulte');
+  const [serviceId, setServiceId] = useState(() => activeServices[0]?.id ?? '');
   const [validDate, setValidDate] = useState(today);
   const [persons, setPersons] = useState(1);
   const [maxEntries, setMaxEntries] = useState(1);
+
+  useEffect(() => {
+    if (activeServices.length === 0) {
+      if (serviceId !== '') setServiceId('');
+      return;
+    }
+    if (!activeServices.some((s) => s.id === serviceId)) {
+      setServiceId(activeServices[0].id);
+    }
+  }, [activeServices, serviceId]);
 
   // Scanner state
   const [scanInput, setScanInput] = useState('');
@@ -654,13 +666,15 @@ export function TicketsView({ initialOpenModal, initialSearch, onClearInitial }:
               onChange={(e) => setServiceId(e.target.value)}
               className="w-full min-h-[42px] px-3 rounded-[10px] border border-[#E2E8DF] text-sm bg-white"
             >
-              {state.services
-                .filter((s) => s.isActive)
-                .map((s) => (
+              {activeServices.length === 0 ? (
+                <option value="">Entrée générale (aucune prestation configurée)</option>
+              ) : (
+                activeServices.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.name}
                   </option>
-                ))}
+                ))
+              )}
             </select>
           </div>
 

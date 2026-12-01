@@ -11,6 +11,8 @@ import {
   Trash2,
   ChevronLeft,
   ChevronRight,
+  Wallet,
+  AlertTriangle,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -22,9 +24,15 @@ import { EmptyState } from '../../components/ui/EmptyState';
 import { Modal } from '../../components/ui/Modal';
 import { ReservationStatusLabel } from '../../components/ui/StatusIndicator';
 import { formatCurrency, formatDateOnly, getTodayYmd } from '../../lib/format';
-import { PERMISSIONS } from '../../lib/permissions';
+import { canAccessSection, PERMISSIONS } from '../../lib/permissions';
 import { useParkStore } from '../../store/ParkStoreContext';
-import type { DiscountType, LineItem, Reservation, ReservationStatus } from '../../types/ecopark';
+import type {
+  DiscountType,
+  LineItem,
+  NavSection,
+  Reservation,
+  ReservationStatus,
+} from '../../types/ecopark';
 
 const TIME_SLOTS = [
   'Matin (08:00 – 12:00)',
@@ -35,12 +43,18 @@ const TIME_SLOTS = [
 interface ReservationsViewProps {
   initialSearch?: string;
   onClearInitial?: () => void;
+  onNavigate?: (section: NavSection, payload?: { openModal?: string; searchId?: string }) => void;
 }
 
-export function ReservationsView({ initialSearch, onClearInitial }: ReservationsViewProps) {
+export function ReservationsView({
+  initialSearch,
+  onClearInitial,
+  onNavigate,
+}: ReservationsViewProps) {
   const {
     state,
     currentUser,
+    currentPresentCount,
     getReservationFinancials,
     createReservation,
     transitionReservationStatus,
@@ -79,9 +93,11 @@ export function ReservationsView({ initialSearch, onClearInitial }: Reservations
   const [reservationDate, setReservationDate] = useState(today);
   const [timeSlot, setTimeSlot] = useState(TIME_SLOTS[0]);
   const [persons, setPersons] = useState(4);
-  const [selectedItems, setSelectedItems] = useState<{ serviceId: string; quantity: number }[]>([
-    { serviceId: 'srv-entree-adulte', quantity: 4 },
-  ]);
+  const activeServices = useMemo(() => state.services.filter((s) => s.isActive), [state.services]);
+
+  const [selectedItems, setSelectedItems] = useState<{ serviceId: string; quantity: number }[]>(() =>
+    activeServices[0] ? [{ serviceId: activeServices[0].id, quantity: 4 }] : []
+  );
   const [depositExpected, setDepositExpected] = useState(0);
   const [notes, setNotes] = useState('');
   const [discountType, setDiscountType] = useState<DiscountType>('aucune');
@@ -91,10 +107,26 @@ export function ReservationsView({ initialSearch, onClearInitial }: Reservations
 
   // Status / Conversion Modal actions
   const [convertPersons, setConvertPersons] = useState<number>(1);
+  const [convertOverrideReason, setConvertOverrideReason] = useState('');
   const [actionReason, setActionReason] = useState('');
   const [pendingAction, setPendingAction] = useState<'annulee' | 'non_honoree' | null>(null);
 
-  const activeServices = useMemo(() => state.services.filter((s) => s.isActive), [state.services]);
+  useEffect(() => {
+    if (activeServices.length === 0) return;
+    const validIds = new Set(activeServices.map((s) => s.id));
+    setSelectedItems((prev) => {
+      if (prev.length === 0) return [{ serviceId: activeServices[0].id, quantity: 4 }];
+      let changed = false;
+      const next = prev.map((row) => {
+        if (!validIds.has(row.serviceId)) {
+          changed = true;
+          return { ...row, serviceId: activeServices[0].id };
+        }
+        return row;
+      });
+      return changed ? next : prev;
+    });
+  }, [activeServices]);
 
   const filteredReservations = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -118,6 +150,7 @@ export function ReservationsView({ initialSearch, onClearInitial }: Reservations
   const openResDetail = (res: Reservation) => {
     setSelectedResId(res.id);
     setConvertPersons(res.persons);
+    setConvertOverrideReason('');
     setPendingAction(null);
     setActionReason('');
   };
@@ -193,12 +226,13 @@ export function ReservationsView({ initialSearch, onClearInitial }: Reservations
 
   const handleConvert = () => {
     if (!selectedRes) return;
-    const res = convertReservationToVisit(selectedRes.id, convertPersons);
+    const res = convertReservationToVisit(selectedRes.id, convertPersons, convertOverrideReason);
     if (!res.ok) {
       toast.error(res.message);
       return;
     }
     toast.success(res.message);
+    setConvertOverrideReason('');
   };
 
   const handleIssueResTicket = () => {
@@ -571,21 +605,27 @@ export function ReservationsView({ initialSearch, onClearInitial }: Reservations
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-[#14281D]">Prestations réservées</span>
-              <button
-                type="button"
-                onClick={() =>
-                  setSelectedItems((prev) => [
-                    ...prev,
-                    { serviceId: activeServices[0]?.id ?? '', quantity: 1 },
-                  ])
-                }
-                className="text-xs font-semibold text-[#0E5A33] hover:underline inline-flex items-center gap-1 cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Ajouter</span>
-              </button>
+              {activeServices.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSelectedItems((prev) => [
+                      ...prev,
+                      { serviceId: activeServices[0]?.id ?? '', quantity: 1 },
+                    ])
+                  }
+                  className="text-xs font-semibold text-[#0E5A33] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Ajouter</span>
+                </button>
+              )}
             </div>
-            {selectedItems.map((row, idx) => (
+            {activeServices.length === 0 ? (
+              <div className="p-3 rounded-[10px] bg-amber-50 border border-amber-200 text-xs text-[#92400E]">
+                Aucune prestation active dans le catalogue. Ajoutez vos tarifs dans <strong>Paramètres & Tarifs</strong> pour chiffrer les réservations.
+              </div>
+            ) : selectedItems.map((row, idx) => (
               <div key={idx} className="flex items-center gap-2">
                 <select
                   value={row.serviceId}
@@ -761,38 +801,93 @@ export function ReservationsView({ initialSearch, onClearInitial }: Reservations
                 </div>
               </div>
 
-              {/* Convert to visit without re-entry (R4) */}
+              {/* Convert to visit without re-entry (R4 + R3 capacity check) */}
               {(selectedRes.status === 'confirmee' || selectedRes.status === 'en_attente') &&
-                PERMISSIONS.canRegisterEntry(currentUser) && (
-                  <div className="p-4 rounded-[10px] bg-[#E8F5E0]/70 border border-[#4CAF1F]/30 space-y-3">
-                    <div className="text-xs font-semibold text-[#0E5A33]">
-                      Arrivée du groupe — Conversion directe en visite (sans ressaisie)
-                    </div>
-                    <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-                      <div className="flex items-center gap-2">
-                        <label htmlFor="conv-pers" className="text-xs text-[#14281D]">
-                          Personnes présentes à l’arrivée :
-                        </label>
-                        <input
-                          id="conv-pers"
-                          type="number"
-                          min={1}
-                          value={convertPersons}
-                          onChange={(e) =>
-                            setConvertPersons(Math.max(1, parseInt(e.target.value || '1', 10)))
-                          }
-                          className="w-20 min-h-[38px] px-2.5 rounded-[8px] border border-[#E2E8DF] bg-white font-mono text-sm"
-                        />
+                PERMISSIONS.canRegisterEntry(currentUser) && (() => {
+                  const projected = currentPresentCount + convertPersons;
+                  const exceeds = projected > state.settings.maxCapacity;
+                  return (
+                    <div className="p-4 rounded-[10px] bg-[#E8F5E0]/70 border border-[#4CAF1F]/30 space-y-3">
+                      <div className="text-xs font-semibold text-[#0E5A33]">
+                        Arrivée du groupe — Conversion directe en visite (sans ressaisie)
                       </div>
-                      <button
-                        type="button"
-                        onClick={handleConvert}
-                        className="min-h-[40px] px-4 rounded-[10px] bg-[#0E5A33] hover:bg-[#0A3F25] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                      >
-                        <ArrowRightCircle className="w-4 h-4" />
-                        <span>Convertir en visite</span>
-                      </button>
+                      {exceeds && (
+                        <div className="p-3 rounded-[8px] bg-red-50 border border-red-200 space-y-2">
+                          <div className="flex items-center gap-1.5 text-xs font-bold text-[#DC2626]">
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              Capacité dépassée ({projected} / {state.settings.maxCapacity} pers.)
+                            </span>
+                          </div>
+                          {PERMISSIONS.canOverrideCapacity(currentUser) ? (
+                            <input
+                              type="text"
+                              value={convertOverrideReason}
+                              onChange={(e) => setConvertOverrideReason(e.target.value)}
+                              placeholder="Motif de dérogation obligatoire (Responsable / Admin)…"
+                              className="w-full min-h-[36px] px-2.5 rounded-[8px] border border-red-300 bg-white text-xs"
+                            />
+                          ) : (
+                            <p className="text-[11px] text-[#DC2626]">
+                              Demandez à un responsable ou administrateur d’autoriser la dérogation (R3).
+                            </p>
+                          )}
+                        </div>
+                      )}
+                      <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                        <div className="flex items-center gap-2">
+                          <label htmlFor="conv-pers" className="text-xs text-[#14281D]">
+                            Personnes présentes à l’arrivée :
+                          </label>
+                          <input
+                            id="conv-pers"
+                            type="number"
+                            min={1}
+                            value={convertPersons}
+                            onChange={(e) =>
+                              setConvertPersons(Math.max(1, parseInt(e.target.value || '1', 10)))
+                            }
+                            className="w-20 min-h-[38px] px-2.5 rounded-[8px] border border-[#E2E8DF] bg-white font-mono text-sm"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          disabled={exceeds && !PERMISSIONS.canOverrideCapacity(currentUser)}
+                          onClick={handleConvert}
+                          className="min-h-[40px] px-4 rounded-[10px] bg-[#0E5A33] hover:bg-[#0A3F25] disabled:opacity-40 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <ArrowRightCircle className="w-4 h-4" />
+                          <span>Convertir en visite</span>
+                        </button>
+                      </div>
                     </div>
+                  );
+                })()}
+
+              {/* Direct Cashier payment shortcut for Caissier / Responsable / Admin */}
+              {canAccessSection(currentUser, 'cashier') &&
+                fin.balanceDue > 0 &&
+                !['annulee', 'non_honoree'].includes(selectedRes.status) &&
+                onNavigate && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 p-3.5 rounded-[10px] bg-[#F5F7F3] border border-[#E2E8DF]">
+                    <div className="text-xs text-[#5F7367]">
+                      Solde à encaisser :{' '}
+                      <strong className="font-mono text-[#0E5A33]">
+                        {formatCurrency(fin.balanceDue, currency)}
+                      </strong>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const resId = selectedRes.id;
+                        setSelectedResId(null);
+                        onNavigate('cashier', { openModal: 'pay-reservation', searchId: resId });
+                      }}
+                      className="min-h-[38px] px-3.5 rounded-[10px] bg-[#0E5A33] hover:bg-[#0A3F25] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Wallet className="w-3.5 h-3.5" />
+                      <span>Encaisser à la caisse</span>
+                    </button>
                   </div>
                 )}
 

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import QRCode from 'qrcode';
 import {
   CalendarDays,
@@ -17,6 +17,7 @@ import {
   Baby,
   CreditCard,
   AlertCircle,
+  Copy,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { exportTicketPdf } from '../../lib/exports';
@@ -58,6 +59,23 @@ export function PublicBookingView({ standalone = false, onBackToLogin }: PublicB
   const [selectedRows, setSelectedRows] = useState<{ serviceId: string; quantity: number }[]>(() =>
     publicServices[0] ? [{ serviceId: publicServices[0].id, quantity: 2 }] : []
   );
+
+  useEffect(() => {
+    if (publicServices.length === 0) return;
+    const validIds = new Set(publicServices.map((s) => s.id));
+    setSelectedRows((prev) => {
+      if (prev.length === 0) return [{ serviceId: publicServices[0].id, quantity: 2 }];
+      let changed = false;
+      const next = prev.map((row) => {
+        if (!validIds.has(row.serviceId)) {
+          changed = true;
+          return { ...row, serviceId: publicServices[0].id };
+        }
+        return row;
+      });
+      return changed ? next : prev;
+    });
+  }, [publicServices]);
 
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
@@ -272,9 +290,22 @@ export function PublicBookingView({ standalone = false, onBackToLogin }: PublicB
                 Les visiteurs réservent directement sans compte équipe, règlent un acompte et reçoivent leur billet QR par e-mail (Resend). Chaque réservation apparaît instantanément dans Réservations & Billetterie.
               </p>
             </div>
-            <span className="text-xs font-mono font-semibold text-[#0E5A33] bg-[#E8F5E0] px-3 py-1.5 rounded-[8px] whitespace-nowrap self-start sm:self-center">
-              Lien direct : ?mode=public
-            </span>
+            <button
+              type="button"
+              onClick={async () => {
+                const url = `${window.location.origin}${window.location.pathname}?mode=public`;
+                try {
+                  await navigator.clipboard.writeText(url);
+                  toast.success('Lien public copié dans le presse-papiers.');
+                } catch {
+                  toast.info(`Lien direct : ${url}`);
+                }
+              }}
+              className="text-xs font-mono font-semibold text-[#0E5A33] bg-[#E8F5E0] hover:bg-[#d8efc9] px-3 py-2 rounded-[8px] whitespace-nowrap self-start sm:self-center inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              <span>Copier le lien public (?mode=public)</span>
+            </button>
           </div>
         )}
 
@@ -473,21 +504,27 @@ export function PublicBookingView({ standalone = false, onBackToLogin }: PublicB
               <div className="space-y-2.5 pt-2 border-t border-[#E2E8DF]">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-[#14281D]">Billets & activités</span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setSelectedRows((prev) => [
-                        ...prev,
-                        { serviceId: publicServices[0]?.id ?? '', quantity: 1 },
-                      ])
-                    }
-                    className="text-xs font-semibold text-[#0E5A33] hover:underline inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Ajouter une prestation</span>
-                  </button>
+                  {publicServices.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedRows((prev) => [
+                          ...prev,
+                          { serviceId: publicServices[0]?.id ?? '', quantity: 1 },
+                        ])
+                      }
+                      className="text-xs font-semibold text-[#0E5A33] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Ajouter une prestation</span>
+                    </button>
+                  )}
                 </div>
-                {selectedRows.map((row, idx) => (
+                {publicServices.length === 0 ? (
+                  <div className="p-3.5 rounded-[10px] bg-amber-50 border border-amber-200 text-xs text-[#92400E]">
+                    Aucune prestation publique n’est encore configurée dans le catalogue EcoPark. L’administrateur doit ajouter au moins un billet ou tarif dans <strong>Paramètres & Tarifs</strong>.
+                  </div>
+                ) : selectedRows.map((row, idx) => (
                   <div key={idx} className="flex items-center gap-2">
                     <select
                       aria-label="Prestation"

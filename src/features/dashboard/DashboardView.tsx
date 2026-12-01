@@ -23,6 +23,8 @@ import {
   ChevronRight,
   TrendingUp,
   Activity,
+  MonitorSmartphone,
+  BarChart3,
 } from 'lucide-react';
 import { formatCurrency, formatDateTime, getTodayYmd, getYmdFromIso } from '../../lib/format';
 import { PAYMENT_METHOD_LABELS } from '../../lib/exports';
@@ -32,7 +34,7 @@ import type { NavSection } from '../../types/ecopark';
 import { VisitStatusLabel } from '../../components/ui/StatusIndicator';
 
 interface DashboardViewProps {
-  onNavigate: (section: NavSection, payload?: { openModal?: string }) => void;
+  onNavigate: (section: NavSection, payload?: { openModal?: string; searchId?: string }) => void;
 }
 
 function getHourInTz(iso: string, tz: string): number {
@@ -295,6 +297,16 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
                 <span>Scanner billet</span>
               </button>
             )}
+            {canAccessSection(currentUser, 'gate') && !PERMISSIONS.canRegisterEntry(currentUser) && (
+              <button
+                type="button"
+                onClick={() => onNavigate('gate')}
+                className="min-h-[44px] px-4 py-2.5 rounded-[10px] eco-neon-btn text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+              >
+                <MonitorSmartphone className="w-4 h-4" />
+                <span>Écran Porte</span>
+              </button>
+            )}
             {canAccessSection(currentUser, 'cashier') && (
               <button
                 type="button"
@@ -303,6 +315,16 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
               >
                 <Wallet className="w-4 h-4" />
                 <span>Caisse</span>
+              </button>
+            )}
+            {canAccessSection(currentUser, 'reports') && !PERMISSIONS.canRegisterEntry(currentUser) && (
+              <button
+                type="button"
+                onClick={() => onNavigate('reports')}
+                className="min-h-[44px] px-4 py-2.5 rounded-[10px] border border-[#E2E8DF] bg-white/85 hover:bg-[#F5F7F3] text-[#14281D] text-sm font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap eco-neon-outline"
+              >
+                <BarChart3 className="w-4 h-4" />
+                <span>Rapports</span>
               </button>
             )}
           </div>
@@ -651,30 +673,42 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
               </button>
             )}
 
-            {unreadAlerts.map((alert) => (
-              <button
-                key={alert.id}
-                type="button"
-                onClick={() =>
-                  onNavigate(
-                    alert.entityType === 'ticket'
-                      ? 'tickets'
-                      : alert.entityType === 'reservation'
-                      ? 'reservations'
-                      : alert.entityType === 'cash_session' || alert.entityType === 'payment'
-                      ? 'cashier'
-                      : 'visitors'
-                  )
-                }
-                className="w-full py-3 flex items-start justify-between gap-3 text-left hover:bg-[#F5F7F3]/70 -mx-2 px-2 rounded-[8px] cursor-pointer"
-              >
-                <div className="min-w-0">
-                  <div className="text-sm font-semibold text-[#14281D] truncate">{alert.title}</div>
-                  <div className="text-xs text-[#5F7367] line-clamp-2 mt-0.5">{alert.body}</div>
-                </div>
-                <ChevronRight className="w-4 h-4 text-[#5F7367] shrink-0 mt-0.5" />
-              </button>
-            ))}
+            {unreadAlerts.map((alert) => {
+              const target: NavSection =
+                alert.entityType === 'ticket'
+                  ? 'tickets'
+                  : alert.entityType === 'reservation'
+                  ? 'reservations'
+                  : alert.entityType === 'cash_session' || alert.entityType === 'payment'
+                  ? 'cashier'
+                  : alert.entityType === 'user'
+                  ? 'users'
+                  : 'visitors';
+              const safeTarget: NavSection = canAccessSection(currentUser, target)
+                ? target
+                : 'notifications';
+              return (
+                <button
+                  key={alert.id}
+                  type="button"
+                  onClick={() =>
+                    onNavigate(
+                      safeTarget,
+                      safeTarget !== 'notifications' && alert.entityId
+                        ? { searchId: alert.entityId }
+                        : undefined
+                    )
+                  }
+                  className="w-full py-3 flex items-start justify-between gap-3 text-left hover:bg-[#F5F7F3]/70 -mx-2 px-2 rounded-[8px] cursor-pointer"
+                >
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-[#14281D] truncate">{alert.title}</div>
+                    <div className="text-xs text-[#5F7367] line-clamp-2 mt-0.5">{alert.body}</div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-[#5F7367] shrink-0 mt-0.5" />
+                </button>
+              );
+            })}
 
             {unreadAlerts.length === 0 && pendingOutbox === 0 && todayStats.pendingRefunds === 0 && (
               <p className="py-6 text-sm text-[#5F7367] text-center">
@@ -690,13 +724,15 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
               <h2 className="text-base font-bold text-[#14281D]">Visiteurs récents & présents sur site</h2>
               <p className="text-xs text-[#5F7367]">Suivi direct des dossiers actifs et sorties récentes</p>
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('visitors')}
-              className="text-xs font-semibold text-[#0E5A33] hover:underline cursor-pointer"
-            >
-              Ouvrir le registre
-            </button>
+            {canAccessSection(currentUser, 'visitors') && (
+              <button
+                type="button"
+                onClick={() => onNavigate('visitors')}
+                className="text-xs font-semibold text-[#0E5A33] hover:underline cursor-pointer"
+              >
+                Ouvrir le registre
+              </button>
+            )}
           </div>
 
           <div className="overflow-x-auto">
@@ -711,30 +747,45 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E2E8DF] text-sm">
-                {state.visits.slice(0, 6).map((v) => {
-                  const present = getVisitPresentCount(v.id);
-                  return (
-                    <tr
-                      key={v.id}
-                      onClick={() => onNavigate('visitors')}
-                      className="hover:bg-[#F5F7F3]/80 transition-colors cursor-pointer"
-                    >
-                      <td className="py-3 pr-3 font-mono text-xs font-semibold text-[#0E5A33] whitespace-nowrap">
-                        {v.ref}
-                      </td>
-                      <td className="py-3 px-3 font-medium text-[#14281D]">{v.customerName}</td>
-                      <td className="py-3 px-3 text-right font-mono font-bold tabular-nums text-[#14281D]">
-                        {present} / {v.personsDeclared}
-                      </td>
-                      <td className="py-3 px-3 text-xs text-[#5F7367] whitespace-nowrap tabular-nums">
-                        {formatDateTime(v.enteredAt, tz)}
-                      </td>
-                      <td className="py-3 pl-3">
-                        <VisitStatusLabel status={v.status} />
-                      </td>
-                    </tr>
-                  );
-                })}
+                {state.visits.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-8 text-center text-xs text-[#5F7367]">
+                      Aucune visite enregistrée pour le moment.
+                    </td>
+                  </tr>
+                ) : (
+                  state.visits.slice(0, 6).map((v) => {
+                    const present = getVisitPresentCount(v.id);
+                    const canOpenVisitors = canAccessSection(currentUser, 'visitors');
+                    return (
+                      <tr
+                        key={v.id}
+                        onClick={() => {
+                          if (canOpenVisitors) {
+                            onNavigate('visitors', { searchId: v.ref });
+                          }
+                        }}
+                        className={`transition-colors ${
+                          canOpenVisitors ? 'hover:bg-[#F5F7F3]/80 cursor-pointer' : ''
+                        }`}
+                      >
+                        <td className="py-3 pr-3 font-mono text-xs font-semibold text-[#0E5A33] whitespace-nowrap">
+                          {v.ref}
+                        </td>
+                        <td className="py-3 px-3 font-medium text-[#14281D]">{v.customerName}</td>
+                        <td className="py-3 px-3 text-right font-mono font-bold tabular-nums text-[#14281D]">
+                          {present} / {v.personsDeclared}
+                        </td>
+                        <td className="py-3 px-3 text-xs text-[#5F7367] whitespace-nowrap tabular-nums">
+                          {formatDateTime(v.enteredAt, tz)}
+                        </td>
+                        <td className="py-3 pl-3">
+                          <VisitStatusLabel status={v.status} />
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
               </tbody>
             </table>
           </div>

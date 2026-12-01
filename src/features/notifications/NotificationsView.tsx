@@ -2,15 +2,17 @@ import React, { useState } from 'react';
 import { Bell, CheckCheck } from 'lucide-react';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { formatDateTime } from '../../lib/format';
+import { canAccessSection } from '../../lib/permissions';
 import { useParkStore } from '../../store/ParkStoreContext';
 import type { NavSection } from '../../types/ecopark';
 
 export function NotificationsView({
   onNavigate,
 }: {
-  onNavigate: (section: NavSection) => void;
+  onNavigate: (section: NavSection, payload?: { openModal?: string; searchId?: string }) => void;
 }) {
-  const { state, userNotifications, markNotificationRead, markAllNotificationsRead } = useParkStore();
+  const { state, currentUser, userNotifications, markNotificationRead, markAllNotificationsRead } =
+    useParkStore();
   const [onlyUnread, setOnlyUnread] = useState(false);
 
   const tz = state.settings.timezone;
@@ -87,24 +89,34 @@ export function NotificationsView({
                     Marquer lu
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    markNotificationRead(n.id);
-                    onNavigate(
-                      n.entityType === 'ticket'
-                        ? 'tickets'
-                        : n.entityType === 'reservation'
-                        ? 'reservations'
-                        : n.entityType === 'payment' || n.entityType === 'cash_session'
-                        ? 'cashier'
-                        : 'visitors'
-                    );
-                  }}
-                  className="px-3 py-1.5 rounded-[8px] bg-[#0E5A33] text-white text-xs font-semibold cursor-pointer"
-                >
-                  Ouvrir
-                </button>
+                {(() => {
+                  const target: NavSection =
+                    n.entityType === 'ticket'
+                      ? 'tickets'
+                      : n.entityType === 'reservation'
+                      ? 'reservations'
+                      : n.entityType === 'payment' || n.entityType === 'cash_session'
+                      ? 'cashier'
+                      : n.entityType === 'user'
+                      ? 'users'
+                      : 'visitors';
+                  if (!canAccessSection(currentUser, target)) return null;
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        markNotificationRead(n.id);
+                        onNavigate(
+                          target,
+                          n.entityId && target !== 'users' ? { searchId: n.entityId } : undefined
+                        );
+                      }}
+                      className="px-3 py-1.5 rounded-[8px] bg-[#0E5A33] text-white text-xs font-semibold cursor-pointer"
+                    >
+                      Ouvrir
+                    </button>
+                  );
+                })()}
               </div>
             </div>
           ))

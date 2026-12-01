@@ -1,11 +1,13 @@
 import React, { useMemo, useState } from 'react';
-import { Search } from 'lucide-react';
+import { FileDown, Search } from 'lucide-react';
+import { toast } from 'sonner';
 import { StatusText } from '../../components/ui/StatusIndicator';
+import { exportToCsv } from '../../lib/exports';
 import { formatDateTime } from '../../lib/format';
 import { useParkStore } from '../../store/ParkStoreContext';
 
 export function AuditView() {
-  const { state } = useParkStore();
+  const { state, isOffline, recordAuditExport } = useParkStore();
   const tz = state.settings.timezone;
 
   const [query, setQuery] = useState('');
@@ -27,6 +29,35 @@ export function AuditView() {
       );
     });
   }, [state.auditLogs, query, userFilter, resultFilter]);
+
+  const handleExportAuditCsv = () => {
+    if (isOffline) {
+      toast.error('Les exports sont désactivés en mode hors ligne.');
+      return;
+    }
+    if (filtered.length === 0) {
+      toast.info('Aucune entrée d’audit à exporter.');
+      return;
+    }
+    const headers = ['Date / Heure', 'Utilisateur', 'Action', 'Type objet', 'Objet', 'Détails', 'Motif', 'Résultat'];
+    const rows = filtered.map((log) => [
+      formatDateTime(log.at, tz),
+      log.userName,
+      log.action,
+      log.entityType,
+      log.entityId,
+      log.details,
+      log.reason || '—',
+      log.result,
+    ]);
+    exportToCsv(`ecopark-audit-${new Date().toISOString().slice(0, 10)}`, headers, rows);
+    recordAuditExport(
+      'Journal d’audit',
+      'CSV',
+      `Recherche: ${query || 'aucune'} · Résultat: ${resultFilter} (${filtered.length} entrées)`
+    );
+    toast.success('Journal d’audit exporté en CSV.');
+  };
 
   return (
     <div className="space-y-5">
@@ -68,9 +99,20 @@ export function AuditView() {
       </div>
 
       <div className="bg-white rounded-[12px] border border-[#E2E8DF] overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-[#E2E8DF] flex items-center justify-between text-xs text-[#5F7367]">
+        <div className="px-5 py-3.5 border-b border-[#E2E8DF] flex flex-wrap items-center justify-between gap-2 text-xs text-[#5F7367]">
           <span>Journal immuable des connexions et opérations sensibles (lecture seule)</span>
-          <span className="font-mono">{filtered.length} entrée(s)</span>
+          <div className="flex items-center gap-3">
+            <span className="font-mono">{filtered.length} entrée(s)</span>
+            <button
+              type="button"
+              disabled={isOffline || filtered.length === 0}
+              onClick={handleExportAuditCsv}
+              className="min-h-[34px] px-3 rounded-[8px] border border-[#E2E8DF] hover:bg-[#F5F7F3] disabled:opacity-45 text-xs font-semibold text-[#14281D] inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <FileDown className="w-3.5 h-3.5" />
+              <span>Exporter CSV</span>
+            </button>
+          </div>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
@@ -113,6 +155,13 @@ export function AuditView() {
                   </td>
                 </tr>
               ))}
+              {filtered.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="py-8 text-center text-sm text-[#5F7367]">
+                    Aucune entrée d’audit ne correspond aux filtres sélectionnés.
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>

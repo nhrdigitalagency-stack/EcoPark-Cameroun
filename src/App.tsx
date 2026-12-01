@@ -112,10 +112,17 @@ function AuthenticatedApp() {
             initialOpenModal={pendingModal}
             initialSearch={pendingSearch}
             onClearInitial={clearInitial}
+            onNavigate={handleNavigate}
           />
         );
       case 'reservations':
-        return <ReservationsView initialSearch={pendingSearch} onClearInitial={clearInitial} />;
+        return (
+          <ReservationsView
+            initialSearch={pendingSearch}
+            onClearInitial={clearInitial}
+            onNavigate={handleNavigate}
+          />
+        );
       case 'tickets':
         return (
           <TicketsView
@@ -125,7 +132,13 @@ function AuthenticatedApp() {
           />
         );
       case 'cashier':
-        return <CashierView initialSearch={pendingSearch} onClearInitial={clearInitial} />;
+        return (
+          <CashierView
+            initialOpenModal={pendingModal}
+            initialSearch={pendingSearch}
+            onClearInitial={clearInitial}
+          />
+        );
       case 'extended':
         return <ExtendedModulesView />;
       case 'public_portal':

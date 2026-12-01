@@ -101,46 +101,59 @@ export function AppShell({ activeSection, onNavigate, children }: AppShellProps)
     [outbox]
   );
 
-  // Live global search across visits, reservations, tickets, payments
+  // Live global search across visits, reservations, tickets, payments (strictly role-scoped)
   const searchResults = useMemo(() => {
     const q = globalQuery.trim().toLowerCase();
     if (q.length < 2) return [];
     const results: { type: string; ref: string; label: string; section: NavSection }[] = [];
 
-    for (const v of state.visits) {
-      if (
-        v.ref.toLowerCase().includes(q) ||
-        v.customerName.toLowerCase().includes(q) ||
-        v.customerPhone.toLowerCase().includes(q)
-      ) {
-        results.push({ type: 'Visite', ref: v.ref, label: v.customerName, section: 'visitors' });
+    if (canAccessSection(currentUser, 'visitors')) {
+      for (const v of state.visits) {
+        if (
+          v.ref.toLowerCase().includes(q) ||
+          v.customerName.toLowerCase().includes(q) ||
+          v.customerPhone.toLowerCase().includes(q)
+        ) {
+          results.push({ type: 'Visite', ref: v.ref, label: v.customerName, section: 'visitors' });
+        }
       }
     }
-    for (const r of state.reservations) {
-      if (
-        r.ref.toLowerCase().includes(q) ||
-        r.customerName.toLowerCase().includes(q) ||
-        r.customerPhone.toLowerCase().includes(q)
-      ) {
-        results.push({ type: 'Réservation', ref: r.ref, label: r.customerName, section: 'reservations' });
+    if (canAccessSection(currentUser, 'reservations')) {
+      for (const r of state.reservations) {
+        if (
+          r.ref.toLowerCase().includes(q) ||
+          r.customerName.toLowerCase().includes(q) ||
+          r.customerPhone.toLowerCase().includes(q)
+        ) {
+          results.push({
+            type: 'Réservation',
+            ref: r.ref,
+            label: r.customerName,
+            section: 'reservations',
+          });
+        }
       }
     }
-    for (const t of state.tickets) {
-      if (t.ref.toLowerCase().includes(q) || t.holderLabel.toLowerCase().includes(q)) {
-        results.push({ type: 'Billet', ref: t.ref, label: t.holderLabel, section: 'tickets' });
+    if (canAccessSection(currentUser, 'tickets')) {
+      for (const t of state.tickets) {
+        if (t.ref.toLowerCase().includes(q) || t.holderLabel.toLowerCase().includes(q)) {
+          results.push({ type: 'Billet', ref: t.ref, label: t.holderLabel, section: 'tickets' });
+        }
       }
     }
-    for (const p of state.payments) {
-      if (
-        p.ref.toLowerCase().includes(q) ||
-        p.receiptRef.toLowerCase().includes(q) ||
-        p.linkedLabel.toLowerCase().includes(q)
-      ) {
-        results.push({ type: 'Paiement', ref: p.ref, label: p.linkedLabel, section: 'cashier' });
+    if (canAccessSection(currentUser, 'cashier')) {
+      for (const p of state.payments) {
+        if (
+          p.ref.toLowerCase().includes(q) ||
+          p.receiptRef.toLowerCase().includes(q) ||
+          p.linkedLabel.toLowerCase().includes(q)
+        ) {
+          results.push({ type: 'Paiement', ref: p.ref, label: p.linkedLabel, section: 'cashier' });
+        }
       }
     }
     return results.slice(0, 8);
-  }, [globalQuery, state.visits, state.reservations, state.tickets, state.payments]);
+  }, [globalQuery, currentUser, state.visits, state.reservations, state.tickets, state.payments]);
 
   const capacityPercent = Math.min(
     100,
@@ -148,7 +161,9 @@ export function AppShell({ activeSection, onNavigate, children }: AppShellProps)
   );
 
   const isControlePrimary =
-    currentUser?.roles.includes('controle') && !currentUser.roles.includes('reception');
+    Boolean(currentUser?.roles.includes('controle')) &&
+    !PERMISSIONS.canRegisterEntry(currentUser) &&
+    !canAccessSection(currentUser, 'cashier');
 
   const renderSidebarContent = () => (
     <div className="flex flex-col h-full eco-glass-dark text-white border-r border-[#52E526]/18 relative overflow-hidden">
@@ -523,7 +538,7 @@ export function AppShell({ activeSection, onNavigate, children }: AppShellProps)
               </button>
               <button
                 type="button"
-                onClick={() => onNavigate('visitors')}
+                onClick={() => onNavigate('visitors', { openModal: 'active-only' })}
                 className="min-h-[48px] flex flex-col items-center justify-center gap-0.5 rounded-[10px] text-[11px] font-medium text-[#14281D] hover:bg-[#F5F7F3] cursor-pointer"
               >
                 <ExitIcon className="w-4 h-4" />
@@ -585,7 +600,7 @@ export function AppShell({ activeSection, onNavigate, children }: AppShellProps)
               </button>
               <button
                 type="button"
-                onClick={() => onNavigate('visitors')}
+                onClick={() => onNavigate('visitors', { openModal: 'active-only' })}
                 className="min-h-[48px] flex flex-col items-center justify-center gap-0.5 rounded-[10px] text-[11px] font-medium text-[#14281D] hover:bg-[#F5F7F3] cursor-pointer"
               >
                 <Users className="w-4 h-4" />

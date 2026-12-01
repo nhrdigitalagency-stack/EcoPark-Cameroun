@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Building2,
   UtensilsCrossed,
@@ -99,6 +99,16 @@ export function ExtendedModulesView() {
   const [checkOut, setCheckOut] = useState(() => addDaysYmd(today, 2));
   const [lodgeGuests, setLodgeGuests] = useState(2);
   const [lodgeNotes, setLodgeNotes] = useState('');
+
+  useEffect(() => {
+    if (state.lodges.length === 0) {
+      if (lodgeId !== '') setLodgeId('');
+      return;
+    }
+    if (!state.lodges.some((l) => l.id === lodgeId)) {
+      setLodgeId(state.lodges[0].id);
+    }
+  }, [state.lodges, lodgeId]);
 
   const handleCreateUnit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -256,8 +266,14 @@ export function ExtendedModulesView() {
         {activeTab === 'lodges' && (
           <button
             type="button"
+            disabled={state.lodges.length === 0}
             onClick={() => setLodgeModalOpen(true)}
-            className="min-h-[42px] px-4 rounded-[10px] bg-[#0E5A33] hover:bg-[#0A3F25] text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
+            title={
+              state.lodges.length === 0
+                ? 'Ajoutez d’abord un hébergement pour pouvoir enregistrer un séjour.'
+                : 'Réserver un lodge'
+            }
+            className="min-h-[42px] px-4 rounded-[10px] bg-[#0E5A33] hover:bg-[#0A3F25] disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
           >
             <Plus className="w-4 h-4" />
             <span>Réserver un lodge</span>
@@ -297,80 +313,103 @@ export function ExtendedModulesView() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E2E8DF] text-sm">
-                {state.spaceBookings.map((b) => (
-                  <tr key={b.id} className="hover:bg-[#F5F7F3]/50">
-                    <td className="py-3 px-4 font-mono text-xs font-semibold text-[#0E5A33] whitespace-nowrap">
-                      {b.ref}
-                    </td>
-                    <td className="py-3 px-4">
-                      <div className="font-semibold text-[#14281D]">{b.spaceName}</div>
-                      <div className="text-xs text-[#5F7367]">{b.eventTitle}</div>
-                    </td>
-                    <td className="py-3 px-4 text-xs">
-                      <div className="font-semibold text-[#14281D] tabular-nums">
-                        {formatDateOnly(b.date, tz)}
-                      </div>
-                      <div className="text-[#5F7367]">{b.timeSlot}</div>
-                    </td>
-                    <td className="py-3 px-4 text-xs">
-                      <div className="font-semibold text-[#14281D]">{b.customerName}</div>
-                      <div className="text-[#5F7367]">{b.customerPhone}</div>
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums">{b.guests}</td>
-                    <td className="py-3 px-4 text-right font-mono font-semibold tabular-nums">
-                      {formatCurrency(b.amount, currency)}
-                    </td>
-                    <td className="py-3 px-4 text-xs font-semibold">
-                      <span
-                        className={
-                          b.status === 'confirmee'
-                            ? 'text-[#0E5A33]'
-                            : b.status === 'terminee'
-                            ? 'text-[#5F7367]'
-                            : b.status === 'annulee'
-                            ? 'text-[#DC2626]'
-                            : 'text-[#D97706]'
-                        }
-                      >
-                        {b.status === 'confirmee'
-                          ? 'Confirmée'
-                          : b.status === 'terminee'
-                          ? 'Terminée'
-                          : b.status === 'annulee'
-                          ? 'Annulée'
-                          : 'En attente'}
-                      </span>
-                    </td>
-                    <td className="py-3 px-4 text-right">
-                      <div className="inline-flex items-center gap-1.5">
-                        {b.status === 'confirmee' && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const r = updateSpaceBookingStatus(b.id, 'terminee');
-                              if (r.ok) toast.success(r.message);
-                            }}
-                            className="px-2.5 py-1 rounded-[8px] border border-[#0E5A33] text-[#0E5A33] text-xs font-semibold hover:bg-[#E8F5E0] cursor-pointer"
-                          >
-                            Clôturer
-                          </button>
-                        )}
-                        {b.status !== 'annulee' && b.status !== 'terminee' && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const r = updateSpaceBookingStatus(b.id, 'annulee');
-                              if (r.ok) toast.success(r.message);
-                            }}
-                            className="px-2.5 py-1 rounded-[8px] border border-red-200 text-[#DC2626] text-xs font-semibold hover:bg-red-50 cursor-pointer"
-                          >
-                            Annuler
-                          </button>
-                        )}
-                      </div>
+                {state.spaceBookings.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="py-8 px-4 text-center text-xs text-[#5F7367]">
+                      Aucune réservation d’espace enregistrée. Cliquez sur <strong>Réserver un espace</strong> pour planifier une paillote, salle ou événement.
                     </td>
                   </tr>
-                ))}
+                ) : (
+                  state.spaceBookings.map((b) => (
+                    <tr key={b.id} className="hover:bg-[#F5F7F3]/50">
+                      <td className="py-3 px-4 font-mono text-xs font-semibold text-[#0E5A33] whitespace-nowrap">
+                        {b.ref}
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="font-semibold text-[#14281D]">{b.spaceName}</div>
+                        <div className="text-xs text-[#5F7367]">{b.eventTitle}</div>
+                      </td>
+                      <td className="py-3 px-4 text-xs">
+                        <div className="font-semibold text-[#14281D] tabular-nums">
+                          {formatDateOnly(b.date, tz)}
+                        </div>
+                        <div className="text-[#5F7367]">{b.timeSlot}</div>
+                      </td>
+                      <td className="py-3 px-4 text-xs">
+                        <div className="font-semibold text-[#14281D]">{b.customerName}</div>
+                        <div className="text-[#5F7367]">{b.customerPhone}</div>
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums">{b.guests}</td>
+                      <td className="py-3 px-4 text-right font-mono font-semibold tabular-nums">
+                        {formatCurrency(b.amount, currency)}
+                      </td>
+                      <td className="py-3 px-4 text-xs font-semibold">
+                        <span
+                          className={
+                            b.status === 'confirmee'
+                              ? 'text-[#0E5A33]'
+                              : b.status === 'terminee'
+                              ? 'text-[#5F7367]'
+                              : b.status === 'annulee'
+                              ? 'text-[#DC2626]'
+                              : 'text-[#D97706]'
+                          }
+                        >
+                          {b.status === 'confirmee'
+                            ? 'Confirmée'
+                            : b.status === 'terminee'
+                            ? 'Terminée'
+                            : b.status === 'annulee'
+                            ? 'Annulée'
+                            : 'En attente'}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          {b.status === 'en_attente' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const r = updateSpaceBookingStatus(b.id, 'confirmee');
+                                if (r.ok) toast.success(r.message);
+                                else toast.error(r.message);
+                              }}
+                              className="px-2.5 py-1 rounded-[8px] bg-[#1D4ED8] text-white text-xs font-semibold cursor-pointer"
+                            >
+                              Confirmer
+                            </button>
+                          )}
+                          {b.status === 'confirmee' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const r = updateSpaceBookingStatus(b.id, 'terminee');
+                                if (r.ok) toast.success(r.message);
+                                else toast.error(r.message);
+                              }}
+                              className="px-2.5 py-1 rounded-[8px] border border-[#0E5A33] text-[#0E5A33] text-xs font-semibold hover:bg-[#E8F5E0] cursor-pointer"
+                            >
+                              Clôturer
+                            </button>
+                          )}
+                          {b.status !== 'annulee' && b.status !== 'terminee' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const r = updateSpaceBookingStatus(b.id, 'annulee');
+                                if (r.ok) toast.success(r.message);
+                                else toast.error(r.message);
+                              }}
+                              className="px-2.5 py-1 rounded-[8px] border border-red-200 text-[#DC2626] text-xs font-semibold hover:bg-red-50 cursor-pointer"
+                            >
+                              Annuler
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>
@@ -466,6 +505,11 @@ export function ExtendedModulesView() {
               <span className="text-xs text-[#5F7367]">Ajout direct sur la fiche sélectionnée</span>
             </div>
 
+            {restaurantCatalog.length === 0 ? (
+              <div className="p-6 rounded-[10px] bg-[#F5F7F3] text-xs text-[#5F7367] text-center">
+                Aucun article de restauration ou prestation active configuré. Ajoutez vos articles dans <strong>Paramètres & Tarifs</strong> (catégorie Restauration).
+              </div>
+            ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {restaurantCatalog.map((srv) => {
                 const qty = itemQtyMap[srv.id] ?? 1;
@@ -510,6 +554,7 @@ export function ExtendedModulesView() {
                 );
               })}
             </div>
+            )}
           </div>
         </div>
       )}
@@ -552,7 +597,16 @@ export function ExtendedModulesView() {
 
             {state.lodges.length === 0 ? (
               <div className="p-8 text-center text-sm text-[#5F7367]">
-                Aucun hébergement ou lodge configuré pour le moment. Cliquez sur <strong>Ajouter un hébergement</strong> pour créer vos unités (lodges, bungalows, pavillons).
+                {PERMISSIONS.canManageSettingsAndPrices(currentUser) ? (
+                  <>
+                    Aucun hébergement ou lodge configuré pour le moment. Cliquez sur{' '}
+                    <strong>Ajouter un hébergement</strong> pour créer vos unités (lodges, bungalows, pavillons).
+                  </>
+                ) : (
+                  <>
+                    Aucun hébergement ou lodge configuré pour le moment. Demandez à un administrateur d’ajouter vos unités dans cet onglet.
+                  </>
+                )}
               </div>
             ) : (
             <div className="overflow-x-auto">
@@ -633,73 +687,82 @@ export function ExtendedModulesView() {
               Séjours enregistrés ({state.lodgeBookings.length})
             </div>
             <div className="divide-y divide-[#E2E8DF]">
-              {state.lodgeBookings.map((b) => (
-                <div
-                  key={b.id}
-                  className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
-                >
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono font-bold text-[#0E5A33]">{b.ref}</span>
-                      <span className="font-bold text-[#14281D]">{b.lodgeName}</span>
-                      <span className="text-[#5F7367]">· {b.guestName} ({b.guests} pers.)</span>
-                    </div>
-                    <div className="text-[#5F7367] mt-0.5 flex items-center gap-2">
-                      <CalendarDays className="w-3.5 h-3.5 text-[#0E5A33]" />
-                      <span className="tabular-nums">
-                        Du {formatDateOnly(b.checkIn, tz)} au {formatDateOnly(b.checkOut, tz)}
-                      </span>
-                      <span>·</span>
-                      <span className="font-mono font-bold text-[#14281D]">
-                        {formatCurrency(b.totalAmount, currency)}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {b.status === 'confirmee' && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const r = updateLodgeBookingStatus(b.id, 'en_sejour');
-                          if (r.ok) toast.success(r.message);
-                        }}
-                        className="px-3 py-1.5 rounded-[8px] bg-[#0E5A33] text-white font-semibold inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>Check-in</span>
-                      </button>
-                    )}
-                    {b.status === 'en_sejour' && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const r = updateLodgeBookingStatus(b.id, 'terminee');
-                          if (r.ok) toast.success(r.message);
-                        }}
-                        className="px-3 py-1.5 rounded-[8px] border border-[#0E5A33] text-[#0E5A33] font-semibold cursor-pointer"
-                      >
-                        Check-out
-                      </button>
-                    )}
-                    {(b.status === 'confirmee' || b.status === 'en_attente') && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const r = updateLodgeBookingStatus(b.id, 'annulee');
-                          if (r.ok) toast.success(r.message);
-                        }}
-                        className="px-3 py-1.5 rounded-[8px] border border-red-200 text-[#DC2626] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <XCircle className="w-3.5 h-3.5" />
-                        <span>Annuler</span>
-                      </button>
-                    )}
-                    {(b.status === 'terminee' || b.status === 'annulee') && (
-                      <span className="text-[#5F7367] font-semibold capitalize">{b.status}</span>
-                    )}
-                  </div>
+              {state.lodgeBookings.length === 0 ? (
+                <div className="p-6 text-center text-xs text-[#5F7367]">
+                  Aucun séjour enregistré pour le moment.
                 </div>
-              ))}
+              ) : (
+                state.lodgeBookings.map((b) => (
+                  <div
+                    key={b.id}
+                    className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                  >
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono font-bold text-[#0E5A33]">{b.ref}</span>
+                        <span className="font-bold text-[#14281D]">{b.lodgeName}</span>
+                        <span className="text-[#5F7367]">· {b.guestName} ({b.guests} pers.)</span>
+                      </div>
+                      <div className="text-[#5F7367] mt-0.5 flex items-center gap-2">
+                        <CalendarDays className="w-3.5 h-3.5 text-[#0E5A33]" />
+                        <span className="tabular-nums">
+                          Du {formatDateOnly(b.checkIn, tz)} au {formatDateOnly(b.checkOut, tz)}
+                        </span>
+                        <span>·</span>
+                        <span className="font-mono font-bold text-[#14281D]">
+                          {formatCurrency(b.totalAmount, currency)}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {b.status === 'confirmee' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const r = updateLodgeBookingStatus(b.id, 'en_sejour');
+                            if (r.ok) toast.success(r.message);
+                            else toast.error(r.message);
+                          }}
+                          className="px-3 py-1.5 rounded-[8px] bg-[#0E5A33] text-white font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Check-in</span>
+                        </button>
+                      )}
+                      {b.status === 'en_sejour' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const r = updateLodgeBookingStatus(b.id, 'terminee');
+                            if (r.ok) toast.success(r.message);
+                            else toast.error(r.message);
+                          }}
+                          className="px-3 py-1.5 rounded-[8px] border border-[#0E5A33] text-[#0E5A33] font-semibold cursor-pointer"
+                        >
+                          Check-out
+                        </button>
+                      )}
+                      {(b.status === 'confirmee' || b.status === 'en_attente') && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const r = updateLodgeBookingStatus(b.id, 'annulee');
+                            if (r.ok) toast.success(r.message);
+                            else toast.error(r.message);
+                          }}
+                          className="px-3 py-1.5 rounded-[8px] border border-red-200 text-[#DC2626] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <XCircle className="w-3.5 h-3.5" />
+                          <span>Annuler</span>
+                        </button>
+                      )}
+                      {(b.status === 'terminee' || b.status === 'annulee') && (
+                        <span className="text-[#5F7367] font-semibold capitalize">{b.status}</span>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
             </div>
           </div>
         </div>
@@ -844,6 +907,20 @@ export function ExtendedModulesView() {
                 className="w-full min-h-[42px] px-3 rounded-[10px] border border-[#E2E8DF] text-sm font-mono"
               />
             </div>
+          </div>
+
+          <div>
+            <label htmlFor="sp-notes" className="block text-xs font-semibold text-[#14281D] mb-1">
+              Notes / besoins techniques (optionnel)
+            </label>
+            <input
+              id="sp-notes"
+              type="text"
+              value={spaceNotes}
+              onChange={(e) => setSpaceNotes(e.target.value)}
+              placeholder="Ex : Sonorisation, tables supplémentaires, décoration…"
+              className="w-full min-h-[42px] px-3 rounded-[10px] border border-[#E2E8DF] text-sm"
+            />
           </div>
 
           <div className="flex justify-end gap-2 pt-3 border-t border-[#E2E8DF]">

@@ -8,7 +8,7 @@ import {
   Tooltip,
   ResponsiveContainer,
 } from 'recharts';
-import { FileDown, FileSpreadsheet, FileText, Download } from 'lucide-react';
+import { FileDown, FileSpreadsheet, FileText, Download, CloudUpload } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   exportCompleteActivityPdf,
@@ -53,6 +53,11 @@ export function ReportsView() {
   const [dateTo, setDateTo] = useState(today);
   const [agentFilter, setAgentFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [archivingR2, setArchivingR2] = useState(false);
+
+  const canExportClients = PERMISSIONS.canExportClientData(currentUser);
+  const activeTabExportAllowed =
+    canExportClients || (tab !== 'frequentation' && tab !== 'reservations');
 
   const inRange = (ymd: string) => ymd >= dateFrom && ymd <= dateTo;
 
@@ -371,6 +376,54 @@ export function ReportsView() {
     toast.success('Rapport d’activité complet (PDF) téléchargé et journalisé.');
   };
 
+  const handleArchiveReportToR2 = async () => {
+    if (isOffline) {
+      toast.error('L’archivage cloud R2 nécessite une connexion réseau.');
+      return;
+    }
+    if (!activeTabExportAllowed) {
+      toast.error('L’archivage des données nominatives clients est réservé aux administrateurs et responsables.');
+      return;
+    }
+    setArchivingR2(true);
+    try {
+      const escapeCsv = (val: string | number) => {
+        const str = String(val ?? '');
+        if (str.includes(';') || str.includes('"') || str.includes('\n')) {
+          return `"${str.replace(/"/g, '""')}"`;
+        }
+        return str;
+      };
+      const csvLines = [
+        reportTable.headers.map(escapeCsv).join(';'),
+        ...reportTable.rows.map((r) => r.map(escapeCsv).join(';')),
+      ];
+      const csvContent = `\uFEFF${csvLines.join('\n')}`;
+      const contentBase64 = btoa(unescape(encodeURIComponent(csvContent)));
+      const resp = await fetch('/api/storage/archive', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          folder: 'reports',
+          filename: `ecopark-${tab}-${dateFrom}-${dateTo}.csv`,
+          contentBase64,
+          contentType: 'text/csv;charset=utf-8',
+        }),
+      });
+      const json = (await resp.json()) as { ok?: boolean; message?: string };
+      if (!resp.ok || !json.ok) {
+        toast.error(json.message || 'Échec de l’archivage du rapport sur Cloudflare R2.');
+      } else {
+        recordAuditExport(`${reportTable.title} (Archive R2)`, 'CSV', filtersSummary);
+        toast.success(json.message || 'Rapport archivé sur Cloudflare R2 et journalisé.');
+      }
+    } catch {
+      toast.error('Impossible de joindre le serveur d’archivage Cloudflare R2.');
+    } finally {
+      setArchivingR2(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Financial Distinction Strip (R5 & Section 15) */}
@@ -420,11 +473,23 @@ export function ReportsView() {
           </div>
           <button
             type="button"
+            disabled={!canExportClients || isOffline}
+            title={
+              !canExportClients
+                ? 'Réservé aux Administrateurs et Responsables (données nominatives clients)'
+                : isOffline
+                  ? 'Indisponible hors ligne'
+                  : 'Télécharger le rapport complet au format PDF'
+            }
             onClick={handleExportCompletePdf}
-            className="min-h-[42px] px-4 rounded-[10px] bg-[#0E5A33] hover:bg-[#0A3F25] text-white text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+            className="min-h-[42px] px-4 rounded-[10px] bg-[#0E5A33] hover:bg-[#0A3F25] disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
           >
             <Download className="w-4 h-4" />
-            <span>Télécharger le rapport complet (PDF)</span>
+            <span>
+              {canExportClients
+                ? 'Télécharger le rapport complet (PDF)'
+                : 'Rapport complet PDF (Admin / Resp.)'}
+            </span>
           </button>
         </div>
 
@@ -435,47 +500,62 @@ export function ReportsView() {
                 key: 'frequentation' as const,
                 title: 'Visiteurs & entrées/sorties',
                 meta: `${filteredVisits.length} visite(s) · ${filteredVisits.reduce((a, v) => a + v.personsDeclared, 0)} pers.`,
+                requiresClientPerm: true,
               },
               {
                 key: 'recettes' as const,
                 title: 'Ventes & recettes caisse',
                 meta: `${filteredPayments.length} opération(s) · ${formatCurrency(financialTotals.netCollected, currency)}`,
+                requiresClientPerm: false,
               },
               {
                 key: 'reservations' as const,
                 title: 'Réservations',
                 meta: `${filteredReservations.length} dossier(s) · ${filteredReservations.reduce((a, r) => a + r.persons, 0)} pers.`,
+                requiresClientPerm: true,
               },
             ]
-          ).map((card) => (
-            <div
-              key={card.key}
-              className="p-4 rounded-[10px] bg-[#F5F7F3] border border-[#E2E8DF] flex flex-col justify-between gap-3"
-            >
-              <div>
-                <div className="text-sm font-bold text-[#14281D]">{card.title}</div>
-                <div className="text-xs text-[#5F7367] mt-0.5 tabular-nums">{card.meta}</div>
+          ).map((card) => {
+            const cardExportBlocked = (card.requiresClientPerm && !canExportClients) || isOffline;
+            return (
+              <div
+                key={card.key}
+                className="p-4 rounded-[10px] bg-[#F5F7F3] border border-[#E2E8DF] flex flex-col justify-between gap-3"
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-sm font-bold text-[#14281D]">{card.title}</div>
+                    {card.requiresClientPerm && !canExportClients && (
+                      <span className="text-[10px] font-semibold text-[#B45309] bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
+                        Admin / Resp.
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-xs text-[#5F7367] mt-0.5 tabular-nums">{card.meta}</div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={cardExportBlocked}
+                    onClick={() => exportDataset(card.key, 'PDF')}
+                    className="flex-1 min-h-[36px] px-3 rounded-[8px] bg-white border border-[#0E5A33] text-[#0E5A33] hover:bg-[#E8F5E0] disabled:opacity-45 disabled:cursor-not-allowed text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>PDF</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={cardExportBlocked}
+                    onClick={() => exportDataset(card.key, 'CSV')}
+                    className="flex-1 min-h-[36px] px-3 rounded-[8px] bg-white border border-[#E2E8DF] text-[#14281D] hover:bg-white/70 disabled:opacity-45 disabled:cursor-not-allowed text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <FileDown className="w-3.5 h-3.5" />
+                    <span>CSV</span>
+                  </button>
+                </div>
               </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => exportDataset(card.key, 'PDF')}
-                  className="flex-1 min-h-[36px] px-3 rounded-[8px] bg-white border border-[#0E5A33] text-[#0E5A33] hover:bg-[#E8F5E0] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <FileText className="w-3.5 h-3.5" />
-                  <span>PDF</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => exportDataset(card.key, 'CSV')}
-                  className="flex-1 min-h-[36px] px-3 rounded-[8px] bg-white border border-[#E2E8DF] text-[#14281D] hover:bg-white/70 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <FileDown className="w-3.5 h-3.5" />
-                  <span>CSV</span>
-                </button>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </section>
 
@@ -511,30 +591,47 @@ export function ReportsView() {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              disabled={!activeTabExportAllowed || isOffline}
               onClick={() => exportDataset(tab, 'CSV')}
-              className="min-h-[38px] px-3 rounded-[10px] border border-[#E2E8DF] hover:bg-[#F5F7F3] text-xs font-semibold text-[#14281D] inline-flex items-center gap-1.5 cursor-pointer"
+              className="min-h-[38px] px-3 rounded-[10px] border border-[#E2E8DF] hover:bg-[#F5F7F3] disabled:opacity-45 disabled:cursor-not-allowed text-xs font-semibold text-[#14281D] inline-flex items-center gap-1.5 cursor-pointer"
             >
               <FileDown className="w-3.5 h-3.5" />
               <span>CSV</span>
             </button>
             <button
               type="button"
+              disabled={!activeTabExportAllowed || isOffline}
               onClick={() => exportDataset(tab, 'XLSX')}
-              className="min-h-[38px] px-3 rounded-[10px] border border-[#E2E8DF] hover:bg-[#F5F7F3] text-xs font-semibold text-[#14281D] inline-flex items-center gap-1.5 cursor-pointer"
+              className="min-h-[38px] px-3 rounded-[10px] border border-[#E2E8DF] hover:bg-[#F5F7F3] disabled:opacity-45 disabled:cursor-not-allowed text-xs font-semibold text-[#14281D] inline-flex items-center gap-1.5 cursor-pointer"
             >
               <FileSpreadsheet className="w-3.5 h-3.5 text-[#0E5A33]" />
               <span>Excel (.xlsx)</span>
             </button>
             <button
               type="button"
+              disabled={!activeTabExportAllowed || isOffline}
               onClick={() => exportDataset(tab, 'PDF')}
-              className="min-h-[38px] px-3.5 rounded-[10px] bg-[#0E5A33] hover:bg-[#0A3F25] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              className="min-h-[38px] px-3.5 rounded-[10px] bg-[#0E5A33] hover:bg-[#0A3F25] disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
             >
               <FileText className="w-3.5 h-3.5" />
               <span>PDF (vue active)</span>
             </button>
+            <button
+              type="button"
+              disabled={!activeTabExportAllowed || isOffline || archivingR2}
+              onClick={() => void handleArchiveReportToR2()}
+              className="min-h-[38px] px-3 rounded-[10px] border border-[#0E5A33] text-[#0E5A33] hover:bg-[#E8F5E0] disabled:opacity-45 disabled:cursor-not-allowed text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <CloudUpload className="w-3.5 h-3.5" />
+              <span>{archivingR2 ? 'Archivage…' : 'Archiver R2'}</span>
+            </button>
           </div>
         </div>
+        {!activeTabExportAllowed && (
+          <div className="p-3 rounded-[10px] bg-amber-50 border border-amber-200 text-xs text-[#92400E]">
+            Consultation autorisée : l’exportation des fichiers nominatifs (Visiteurs / Réservations) est réservée aux Administrateurs et Responsables. Les exports financiers (Ventes & Recettes, Synthèse, Clôtures caisse) restent disponibles pour votre profil.
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-[#E2E8DF]">
           <div className="flex items-center gap-2 text-xs">
