@@ -19,9 +19,13 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
 
-// Ephemeral in-memory signing key fallback when SESSION_SECRET is unset
-const SESSION_SIGNING_SECRET =
-  (process.env.SESSION_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
+// Stable signing key (prefer SESSION_SECRET, else derive from server Supabase key, else random)
+const SERVER_SEED_SECRET =
+  (process.env.SESSION_SECRET || '').trim() ||
+  (process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+const SESSION_SIGNING_SECRET = SERVER_SEED_SECRET
+  ? crypto.createHmac('sha256', SERVER_SEED_SECRET).update('ecopark-session-v1').digest('hex')
+  : crypto.randomBytes(32).toString('hex');
 const SESSION_TTL_SECONDS = 12 * 60 * 60; // 12h max server token lifetime (inactivity enforced client-side too)
 
 interface CredentialRecord {
@@ -356,14 +360,17 @@ async function ensureCredentialsLoaded(): Promise<Record<string, CredentialRecor
       // Fall back safely to in-memory store
     }
   }
-  cachedCredentials[DEFAULT_SUPER_ADMIN_ID] = {
-    userId: DEFAULT_SUPER_ADMIN_ID,
-    username: DEFAULT_SUPER_ADMIN_USERNAME,
-    email: DEFAULT_SUPER_ADMIN_EMAIL,
-    passwordHash: hashPasswordScrypt('EcoPark@Super2026!'),
-    updatedAt: new Date().toISOString(),
-  };
-  await persistCredentialsToCloud();
+  const existingAdminCred = cachedCredentials[DEFAULT_SUPER_ADMIN_ID];
+  if (!existingAdminCred?.passwordHash?.startsWith('scrypt$')) {
+    cachedCredentials[DEFAULT_SUPER_ADMIN_ID] = {
+      userId: DEFAULT_SUPER_ADMIN_ID,
+      username: DEFAULT_SUPER_ADMIN_USERNAME,
+      email: DEFAULT_SUPER_ADMIN_EMAIL,
+      passwordHash: hashPasswordScrypt('EcoPark@Super2026!'),
+      updatedAt: new Date().toISOString(),
+    };
+    await persistCredentialsToCloud();
+  }
   credentialsLoadedFromCloud = true;
   return cachedCredentials;
 }
@@ -1150,7 +1157,21 @@ async function startServer() {
     });
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir, { index: false }));
+    app.use(
+      express.static(distDir, {
+        index: false,
+        setHeaders: (res, filePath) => {
+          if (
+            filePath.endsWith('sw.js') ||
+            filePath.endsWith('registerSW.js') ||
+            filePath.endsWith('index.html') ||
+            filePath.endsWith('manifest.webmanifest')
+          ) {
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+          }
+        },
+      })
+    );
     app.get('*', (req, res) => {
       if (req.originalUrl.startsWith('/api/')) {
         res.status(404).json({ ok: false, message: 'Route API introuvable.' });
@@ -1159,7 +1180,11 @@ async function startServer() {
       const indexHtml = path.join(distDir, 'index.html');
       if (fs.existsSync(indexHtml)) {
         const rawHtml = fs.readFileSync(indexHtml, 'utf-8');
-        res.status(200).type('text/html').send(injectOriginMeta(rawHtml, req));
+        res
+          .status(200)
+          .set('Cache-Control', 'no-store, no-cache, must-revalidate')
+          .type('text/html')
+          .send(injectOriginMeta(rawHtml, req));
       } else {
         res.status(404).send('Build manquant (dist/index.html).');
       }
