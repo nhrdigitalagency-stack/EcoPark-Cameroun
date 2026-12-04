@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { FileDown, Search } from 'lucide-react';
 import { toast } from 'sonner';
 import { StatusText } from '../../components/ui/StatusIndicator';
@@ -6,13 +6,24 @@ import { exportToCsv } from '../../lib/exports';
 import { formatDateTime } from '../../lib/format';
 import { useParkStore } from '../../store/ParkStoreContext';
 
-export function AuditView() {
+interface AuditViewProps {
+  routeSegments?: string[];
+  onSubPathChange?: (segments: string[]) => void;
+}
+
+export function AuditView({ routeSegments, onSubPathChange }: AuditViewProps = {}) {
   const { state, isOffline, recordAuditExport } = useParkStore();
   const tz = state.settings.timezone;
 
   const [query, setQuery] = useState('');
   const [userFilter, setUserFilter] = useState('all');
-  const [resultFilter, setResultFilter] = useState('all');
+  const [resultFilter, setResultFilter] = useState(() => {
+    const seg0 = routeSegments?.[0];
+    if (seg0 === 'succes' || seg0 === 'refuse' || seg0 === 'erreur') return seg0;
+    return 'all';
+  });
+
+
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

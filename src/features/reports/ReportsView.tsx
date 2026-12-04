@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   BarChart,
   Bar,
@@ -30,8 +30,21 @@ import { PERMISSIONS } from '../../lib/permissions';
 import { useParkStore } from '../../store/ParkStoreContext';
 
 type ReportTab = 'recettes' | 'prestations' | 'frequentation' | 'reservations' | 'journalier' | 'caisse';
+const VALID_REPORT_TABS = new Set<ReportTab>([
+  'recettes',
+  'prestations',
+  'frequentation',
+  'reservations',
+  'journalier',
+  'caisse',
+]);
 
-export function ReportsView() {
+interface ReportsViewProps {
+  routeSegments?: string[];
+  onSubPathChange?: (segments: string[]) => void;
+}
+
+export function ReportsView({ routeSegments, onSubPathChange }: ReportsViewProps = {}) {
   const {
     state,
     currentUser,
@@ -48,7 +61,19 @@ export function ReportsView() {
   const currency = state.settings.currency;
   const today = getTodayYmd(tz);
 
-  const [tab, setTab] = useState<ReportTab>('recettes');
+  const seg0 = routeSegments?.[0] as ReportTab | undefined;
+  const [tab, setTab] = useState<ReportTab>(() => {
+    return seg0 && VALID_REPORT_TABS.has(seg0) ? seg0 : 'recettes';
+  });
+
+  useEffect(() => {
+    if (seg0 && VALID_REPORT_TABS.has(seg0) && seg0 !== tab) {
+      setTab(seg0);
+    }
+  }, [seg0]);
+
+
+
   const [dateFrom, setDateFrom] = useState(() => {
     const d = new Date(Date.now() - 30 * 86400 * 1000);
     return getYmdFromIso(d.toISOString(), tz);
@@ -698,6 +723,7 @@ export function ReportsView() {
                 onClick={() => {
                   setTab(id);
                   setStatusFilter('all');
+                  onSubPathChange?.([id]);
                 }}
                 className={`min-h-[36px] px-3 rounded-[8px] text-xs font-semibold cursor-pointer ${
                   tab === id ? 'bg-white text-[#0E5A33] shadow-xs' : 'text-[#5F7367]'

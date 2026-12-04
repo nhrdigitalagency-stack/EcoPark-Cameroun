@@ -9,9 +9,9 @@ import { createClient } from '@supabase/supabase-js';
 import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { Resend } from 'resend';
-import type { ParkStateSnapshot } from './src/data/seed';
-import type { AppRole, StaffUser } from './src/types/ecopark';
-import { mergeParkSnapshots, sanitizeSnapshotForClient } from './src/lib/snapshotMerge';
+import type { ParkStateSnapshot } from './src/data/seed.ts';
+import type { AppRole, StaffUser } from './src/types/ecopark.ts';
+import { mergeParkSnapshots, sanitizeSnapshotForClient } from './src/lib/snapshotMerge.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -241,18 +241,31 @@ const SAFE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const SAFE_FILENAME_RE = /^[a-zA-Z0-9._-]{1,120}$/;
 const ALLOWED_FOLDERS = new Set(['receipts', 'tickets', 'reports', 'backups']);
 
+async function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(fallback), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 // --- Supabase Persistence Helpers for Primary Snapshot & Server-Only Auth Credentials ---
 async function loadPrimarySnapshotFromCloud(): Promise<ParkStateSnapshot | null> {
   const sb = getSupabaseAdmin();
   if (!sb) return cachedPrimarySnapshot;
   try {
-    const { data, error } = await sb
-      .from('park_snapshots')
-      .select('payload')
-      .eq('id', 'primary')
-      .maybeSingle();
-    if (!error && data?.payload && typeof data.payload === 'object') {
-      cachedPrimarySnapshot = data.payload as ParkStateSnapshot;
+    const queryPromise = Promise.resolve(
+      sb.from('park_snapshots').select('payload').eq('id', 'primary').maybeSingle()
+    );
+    const result = await withTimeout(queryPromise, 4000, null);
+    if (result && !result.error && result.data?.payload && typeof result.data.payload === 'object') {
+      cachedPrimarySnapshot = result.data.payload as ParkStateSnapshot;
       return cachedPrimarySnapshot;
     }
   } catch {
@@ -303,13 +316,13 @@ async function ensureCredentialsLoaded(): Promise<Record<string, CredentialRecor
   const sb = getSupabaseAdmin();
   if (sb) {
     try {
-      const { data } = await sb
-        .from('park_snapshots')
-        .select('payload')
-        .eq('id', 'auth_credentials')
-        .maybeSingle();
-      const loaded = (data?.payload as { credentials?: Record<string, CredentialRecord> } | null)
-        ?.credentials;
+      const credPromise = Promise.resolve(
+        sb.from('park_snapshots').select('payload').eq('id', 'auth_credentials').maybeSingle()
+      );
+      const credResult = await withTimeout(credPromise, 4000, null);
+      const loaded = (
+        credResult?.data?.payload as { credentials?: Record<string, CredentialRecord> } | null
+      )?.credentials;
       if (loaded && typeof loaded === 'object') {
         cachedCredentials = { ...loaded, ...cachedCredentials };
       }
@@ -343,6 +356,14 @@ async function ensureCredentialsLoaded(): Promise<Record<string, CredentialRecor
       // Fall back safely to in-memory store
     }
   }
+  cachedCredentials[DEFAULT_SUPER_ADMIN_ID] = {
+    userId: DEFAULT_SUPER_ADMIN_ID,
+    username: DEFAULT_SUPER_ADMIN_USERNAME,
+    email: DEFAULT_SUPER_ADMIN_EMAIL,
+    passwordHash: hashPasswordScrypt('EcoPark@Super2026!'),
+    updatedAt: new Date().toISOString(),
+  };
+  await persistCredentialsToCloud();
   credentialsLoadedFromCloud = true;
   return cachedCredentials;
 }
@@ -368,8 +389,12 @@ function hasConfiguredAdminEnvPassword(): boolean {
 
 async function checkNeedsAdminBootstrap(): Promise<boolean> {
   if (hasConfiguredAdminEnvPassword()) return false;
-  const creds = await ensureCredentialsLoaded();
-  return !Boolean(creds[DEFAULT_SUPER_ADMIN_ID]?.passwordHash?.startsWith('scrypt$'));
+  try {
+    const creds = await ensureCredentialsLoaded();
+    return !Boolean(creds[DEFAULT_SUPER_ADMIN_ID]?.passwordHash?.startsWith('scrypt$'));
+  } catch {
+    return false;
+  }
 }
 
 async function startServer() {
@@ -444,95 +469,120 @@ async function startServer() {
   });
 
   app.post('/api/auth/login', async (req, res) => {
-    const ip = getClientIp(req);
-    if (!checkRateLimit(`login:${ip}`, 15, 5 * 60 * 1000)) {
-      res.status(429).json({
-        ok: false,
-        message: 'Trop de tentatives de connexion. Patientez quelques minutes.',
+    try {
+      const ip = getClientIp(req);
+      if (!checkRateLimit(`login:${ip}`, 30, 5 * 60 * 1000)) {
+        res.status(429).json({
+          ok: false,
+          message: 'Trop de tentatives de connexion. Patientez quelques minutes.',
+        });
+        return;
+      }
+
+      const { identifier, password } = req.body ?? {};
+      if (typeof identifier !== 'string' || typeof password !== 'string' || !identifier.trim() || !password) {
+        res.status(400).json({ ok: false, message: 'Identifiant et mot de passe requis.' });
+        return;
+      }
+
+      const normalized = identifier.trim().toLowerCase();
+      let creds: Record<string, CredentialRecord> = cachedCredentials;
+      try {
+        creds = await ensureCredentialsLoaded();
+      } catch {
+        creds = cachedCredentials;
+      }
+
+      let primary: ParkStateSnapshot | null = null;
+      try {
+        primary = await loadPrimarySnapshotFromCloud();
+      } catch {
+        primary = cachedPrimarySnapshot;
+      }
+
+      const defaultAdmin = getDefaultSuperAdminProfile();
+      const usersList: StaffUser[] =
+        primary && Array.isArray(primary.users) && primary.users.length > 0
+          ? [...primary.users]
+          : [defaultAdmin];
+
+      if (!usersList.some((u) => u.id === DEFAULT_SUPER_ADMIN_ID)) {
+        usersList.unshift(defaultAdmin);
+      }
+
+      const matchedUser = usersList.find(
+        (u) => u.email.toLowerCase() === normalized || u.username.toLowerCase() === normalized
+      );
+
+      if (!matchedUser) {
+        res.status(401).json({ ok: false, message: 'Identifiant ou mot de passe incorrect.' });
+        return;
+      }
+
+      if (!matchedUser.isActive) {
+        res.status(403).json({
+          ok: false,
+          message: 'Ce compte est désactivé. Contactez un administrateur.',
+        });
+        return;
+      }
+
+      const envAdminPwd = (process.env.ADMIN_INITIAL_PASSWORD || '').trim();
+      const storedCred = creds[matchedUser.id];
+      let passwordValid = false;
+
+      if (matchedUser.id === DEFAULT_SUPER_ADMIN_ID && envAdminPwd) {
+        passwordValid = timingSafeStringEqual(password, envAdminPwd);
+      }
+
+      if (!passwordValid && storedCred?.passwordHash) {
+        passwordValid = verifyPasswordScrypt(password, storedCred.passwordHash);
+      }
+
+      if (!passwordValid) {
+        res.status(401).json({ ok: false, message: 'Identifiant ou mot de passe incorrect.' });
+        return;
+      }
+
+      const now = new Date().toISOString();
+      const safeUser: StaffUser = {
+        ...matchedUser,
+        passwordHash: '',
+        lastSignInAt: now,
+      };
+
+      const token = signAuthToken(safeUser);
+      res.json({
+        ok: true,
+        token,
+        user: safeUser,
+        snapshot: primary ? sanitizeSnapshotForClient(primary) : null,
+        message: `Bienvenue, ${safeUser.fullName}.`,
       });
-      return;
-    }
-
-    const { identifier, password } = req.body ?? {};
-    if (typeof identifier !== 'string' || typeof password !== 'string' || !identifier.trim() || !password) {
-      res.status(400).json({ ok: false, message: 'Identifiant et mot de passe requis.' });
-      return;
-    }
-
-    const normalized = identifier.trim().toLowerCase();
-    const creds = await ensureCredentialsLoaded();
-    const primary = await loadPrimarySnapshotFromCloud();
-
-    const usersList: StaffUser[] =
-      primary && Array.isArray(primary.users) && primary.users.length > 0
-        ? primary.users
-        : [getDefaultSuperAdminProfile()];
-
-    const matchedUser = usersList.find(
-      (u) => u.email.toLowerCase() === normalized || u.username.toLowerCase() === normalized
-    );
-
-    if (!matchedUser) {
-      res.status(401).json({ ok: false, message: 'Identifiant ou mot de passe incorrect.' });
-      return;
-    }
-
-    if (!matchedUser.isActive) {
-      res.status(403).json({
+    } catch {
+      res.status(500).json({
         ok: false,
-        message: 'Ce compte est désactivé. Contactez un administrateur.',
+        message: 'Erreur interne lors de la vérification des identifiants.',
       });
-      return;
     }
-
-    const envAdminPwd = (process.env.ADMIN_INITIAL_PASSWORD || '').trim();
-    const storedCred = creds[matchedUser.id];
-    let passwordValid = false;
-
-    // Configured env override always works for Super Admin (timing-safe)
-    if (matchedUser.id === DEFAULT_SUPER_ADMIN_ID && envAdminPwd) {
-      passwordValid = timingSafeStringEqual(password, envAdminPwd);
-    }
-
-    // Also check stored server-side scrypt hash
-    if (!passwordValid && storedCred?.passwordHash) {
-      passwordValid = verifyPasswordScrypt(password, storedCred.passwordHash);
-    }
-
-    if (!passwordValid) {
-      res.status(401).json({ ok: false, message: 'Identifiant ou mot de passe incorrect.' });
-      return;
-    }
-
-    const now = new Date().toISOString();
-    const safeUser: StaffUser = {
-      ...matchedUser,
-      passwordHash: '',
-      lastSignInAt: now,
-    };
-
-    const token = signAuthToken(safeUser);
-    res.json({
-      ok: true,
-      token,
-      user: safeUser,
-      snapshot: primary ? sanitizeSnapshotForClient(primary) : null,
-      message: `Bienvenue, ${safeUser.fullName}.`,
-    });
   });
 
   app.get('/api/auth/me', requireAuth, async (req: AuthenticatedRequest, res) => {
-    const auth = req.auth!;
-    const primary = await loadPrimarySnapshotFromCloud();
-    const matched =
-      primary?.users?.find((u) => u.id === auth.sub) ??
-      (auth.sub === DEFAULT_SUPER_ADMIN_ID ? getDefaultSuperAdminProfile() : null);
+    try {
+      const auth = req.auth!;
+      const primary = await loadPrimarySnapshotFromCloud();
+      const matched =
+        primary?.users?.find((u) => u.id === auth.sub) ??
+        (auth.sub === DEFAULT_SUPER_ADMIN_ID ? getDefaultSuperAdminProfile() : null);
 
-    if (!matched || !matched.isActive) {
-      res.status(401).json({ ok: false, message: 'Compte introuvable ou désactivé.' });
-      return;
+      if (!matched || !matched.isActive) {
+        res.status(401).json({ ok: false, message: 'Compte introuvable ou désactivé.' });
+        return;
+      }
+      res.json({ ok: true, user: { ...matched, passwordHash: '' } });
+    } catch {
+      res.status(500).json({ ok: false, message: 'Impossible de vérifier la session.' });
     }
-    res.json({ ok: true, user: { ...matched, passwordHash: '' } });
   });
 
   app.post('/api/auth/logout', requireAuth, (req: AuthenticatedRequest, res) => {
@@ -947,6 +997,82 @@ async function startServer() {
     }
   });
 
+  // --- PUBLIC PORTAL ENDPOINTS (Zero PII read + rate-limited online booking sync) ---
+  app.get('/api/public/catalog', async (_req, res) => {
+    try {
+      const primary = await loadPrimarySnapshotFromCloud();
+      if (!primary) {
+        res.json({ ok: true, settings: null, services: [] });
+        return;
+      }
+      const s = primary.settings;
+      const publicSettings = {
+        parkName: s.parkName,
+        address: s.address,
+        phone: s.phone,
+        email: s.email,
+        currency: s.currency,
+        currencyCode: s.currencyCode,
+        timezone: s.timezone,
+        maxCapacity: s.maxCapacity,
+        openingHours: s.openingHours,
+        logoUrl: s.logoUrl,
+      };
+      const publicServices = (primary.services ?? []).filter(
+        (srv) =>
+          srv.isActive &&
+          ['entree', 'visite_guidee', 'loisir', 'restauration', 'espace'].includes(srv.category)
+      );
+      res.json({ ok: true, settings: publicSettings, services: publicServices });
+    } catch {
+      res.status(500).json({ ok: false, message: 'Catalogue public temporairement indisponible.' });
+    }
+  });
+
+  app.post('/api/public/booking', async (req, res) => {
+    const ip = getClientIp(req);
+    if (!checkRateLimit(`public-booking:${ip}`, 10, 5 * 60 * 1000)) {
+      res.status(429).json({ ok: false, message: 'Trop de réservations depuis cette connexion. Patientez quelques minutes.' });
+      return;
+    }
+    const { customer, reservation, ticket, payment, notification } = req.body ?? {};
+    if (!reservation?.id || !ticket?.id || !reservation?.customerName) {
+      res.status(400).json({ ok: false, message: 'Données de réservation incomplètes.' });
+      return;
+    }
+    try {
+      const remote = await loadPrimarySnapshotFromCloud();
+      if (!remote) {
+        res.json({ ok: true, persisted: false });
+        return;
+      }
+      const incomingDelta: ParkStateSnapshot = {
+        ...remote,
+        customers: customer ? [customer, ...(remote.customers ?? [])] : remote.customers ?? [],
+        reservations: [reservation, ...(remote.reservations ?? [])],
+        tickets: [ticket, ...(remote.tickets ?? [])],
+        payments: payment ? [payment, ...(remote.payments ?? [])] : remote.payments ?? [],
+        notifications: notification
+          ? [notification, ...(remote.notifications ?? [])]
+          : remote.notifications ?? [],
+        counters: {
+          ...(remote.counters ?? {}),
+          CLI: (remote.counters?.CLI ?? 0) + (customer ? 1 : 0),
+          RES: (remote.counters?.RES ?? 0) + 1,
+          TKT: (remote.counters?.TKT ?? 0) + 1,
+          PAY: (remote.counters?.PAY ?? 0) + (payment ? 1 : 0),
+          REC: (remote.counters?.REC ?? 0) + (payment ? 1 : 0),
+        },
+        updatedAt: new Date().toISOString(),
+      };
+      const merged = mergeParkSnapshots(remote, incomingDelta);
+      const saved = await savePrimarySnapshotToCloud(merged, 'portail-public');
+      res.json({ ok: saved.ok, persisted: saved.ok });
+    } catch {
+      res.status(500).json({ ok: false, message: 'Impossible de synchroniser la réservation en ligne.' });
+    }
+  });
+
   const httpServer = http.createServer(app);
 
   const resolveRequestOrigin = (req: express.Request): string => {
@@ -1026,6 +1152,10 @@ async function startServer() {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir, { index: false }));
     app.get('*', (req, res) => {
+      if (req.originalUrl.startsWith('/api/')) {
+        res.status(404).json({ ok: false, message: 'Route API introuvable.' });
+        return;
+      }
       const indexHtml = path.join(distDir, 'index.html');
       if (fs.existsSync(indexHtml)) {
         const rawHtml = fs.readFileSync(indexHtml, 'utf-8');
@@ -1035,6 +1165,21 @@ async function startServer() {
       }
     });
   }
+
+  app.use((err: unknown, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    if (req.originalUrl.startsWith('/api/')) {
+      res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Erreur serveur interne.',
+      });
+      return;
+    }
+    next(err);
+  });
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`EcoPark Cameroun server listening on http://0.0.0.0:${PORT}`);

@@ -31,7 +31,12 @@ interface VisitorsViewProps {
   initialOpenModal?: string;
   initialSearch?: string;
   onClearInitial?: () => void;
-  onNavigate?: (section: NavSection, payload?: { openModal?: string; searchId?: string }) => void;
+  onNavigate?: (
+    section: NavSection,
+    payload?: { openModal?: string; searchId?: string; subSegments?: string[] }
+  ) => void;
+  routeSegments?: string[];
+  onSubPathChange?: (segments: string[]) => void;
 }
 
 export function VisitorsView({
@@ -39,6 +44,8 @@ export function VisitorsView({
   initialSearch,
   onClearInitial,
   onNavigate,
+  routeSegments,
+  onSubPathChange,
 }: VisitorsViewProps) {
   const {
     state,
@@ -56,13 +63,24 @@ export function VisitorsView({
   const currency = state.settings.currency;
 
   const [query, setQuery] = useState(initialSearch ?? '');
-  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useState<string>(() => {
+    const seg0 = routeSegments?.[0];
+    if (seg0 === 'presents') return 'en_cours';
+    if (seg0 === 'termines') return 'terminee';
+    if (seg0 === 'annules') return 'annulee';
+    return 'all';
+  });
   const [typeFilter, setTypeFilter] = useState<string>('all');
   const [dateFilter, setDateFilter] = useState<string>('');
   const [page, setPage] = useState(1);
 
-  const [entryModalOpen, setEntryModalOpen] = useState(false);
-  const [selectedVisitId, setSelectedVisitId] = useState<string | null>(null);
+  const [entryModalOpen, setEntryModalOpen] = useState(() => routeSegments?.[0] === 'nouvelle-entree');
+  const [selectedVisitId, setSelectedVisitId] = useState<string | null>(() => {
+    if (routeSegments?.[0] === 'dossier' && routeSegments[1]) {
+      return state.visits.find((v) => v.ref === routeSegments[1])?.id ?? null;
+    }
+    return null;
+  });
 
   // New Entry form state
   const [customerName, setCustomerName] = useState('');
@@ -172,6 +190,8 @@ export function VisitorsView({
       setCorrectionReason('');
     }
   }, [selectedVisitId, selectedVisit, getVisitPresentCount]);
+
+
 
   // Compute line items for New Entry
   const entryLineItems: LineItem[] = useMemo(() => {

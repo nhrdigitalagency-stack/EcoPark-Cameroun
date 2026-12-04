@@ -29,12 +29,16 @@ interface CashierViewProps {
   initialOpenModal?: string;
   initialSearch?: string;
   onClearInitial?: () => void;
+  routeSegments?: string[];
+  onSubPathChange?: (segments: string[]) => void;
 }
 
 export function CashierView({
   initialOpenModal,
   initialSearch,
   onClearInitial,
+  routeSegments,
+  onSubPathChange,
 }: CashierViewProps) {
   const {
     state,
@@ -55,16 +59,33 @@ export function CashierView({
   const tz = state.settings.timezone;
   const currency = state.settings.currency;
 
-  const [openModal, setOpenModal] = useState(false);
-  const [closeModal, setCloseModal] = useState(false);
-  const [payModal, setPayModal] = useState(false);
-  const [refundTarget, setRefundTarget] = useState<Payment | null>(null);
-  const [cancelTarget, setCancelTarget] = useState<Payment | null>(null);
-  const [rejectTarget, setRejectTarget] = useState<Payment | null>(null);
+  const [openModal, setOpenModal] = useState(() => routeSegments?.[0] === 'ouverture');
+  const [closeModal, setCloseModal] = useState(() => routeSegments?.[0] === 'cloture');
+  const [payModal, setPayModal] = useState(() => routeSegments?.[0] === 'encaissement');
+  const [refundTarget, setRefundTarget] = useState<Payment | null>(() => {
+    if (routeSegments?.[0] === 'remboursement' && routeSegments[1]) {
+      return state.payments.find((p) => p.ref === routeSegments[1]) ?? null;
+    }
+    return null;
+  });
+  const [cancelTarget, setCancelTarget] = useState<Payment | null>(() => {
+    if (routeSegments?.[0] === 'annulation' && routeSegments[1]) {
+      return state.payments.find((p) => p.ref === routeSegments[1]) ?? null;
+    }
+    return null;
+  });
+  const [rejectTarget, setRejectTarget] = useState<Payment | null>(() => {
+    if (routeSegments?.[0] === 'rejet' && routeSegments[1]) {
+      return state.payments.find((p) => p.ref === routeSegments[1]) ?? null;
+    }
+    return null;
+  });
   const [ledgerQuery, setLedgerQuery] = useState(
     initialOpenModal ? '' : (initialSearch ?? '')
   );
   const [methodFilter, setMethodFilter] = useState<string>('all');
+
+
 
   // Forms
   const [openingFloat, setOpeningFloat] = useState(30000);

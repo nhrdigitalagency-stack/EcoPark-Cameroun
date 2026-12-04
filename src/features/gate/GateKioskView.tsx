@@ -40,10 +40,11 @@ function playGateTone(success: boolean) {
 }
 
 interface GateKioskViewProps {
+  currentPath?: string;
   onExitKiosk: () => void;
 }
 
-export function GateKioskView({ onExitKiosk }: GateKioskViewProps) {
+export function GateKioskView({ currentPath, onExitKiosk }: GateKioskViewProps) {
   const { state, isOffline, currentPresentCount, scanHistory, validateTicket } = useParkStore();
   const tz = state.settings.timezone;
   const today = getTodayYmd(tz);
@@ -228,6 +229,11 @@ export function GateKioskView({ onExitKiosk }: GateKioskViewProps) {
             <div className="text-xs text-[#E8F5E0]/75 flex items-center gap-2">
               <ShieldCheck className="w-3.5 h-3.5 text-[#4CAF1F]" />
               <span>Contrôle d’accès direct · Douchette USB & Caméra QR</span>
+              {currentPath && (
+                <span className="hidden md:inline font-mono text-[11px] text-[#52E526]/90">
+                  · {currentPath}
+                </span>
+              )}
               {isOffline && (
                 <span className="inline-flex items-center gap-1 text-amber-300 font-semibold">
                   <WifiOff className="w-3 h-3" /> Hors ligne (cache local actif)
@@ -351,7 +357,7 @@ export function GateKioskView({ onExitKiosk }: GateKioskViewProps) {
                   onClick={() => runScan(validSampleTicket.qrToken)}
                   className="min-h-[40px] px-3 rounded-[10px] border border-[#4CAF1F]/50 text-[#E8F5E0] hover:bg-[#4CAF1F]/20 text-xs font-semibold cursor-pointer"
                 >
-                  Tester ({validSampleTicket.ref})
+                  Valider ({validSampleTicket.ref})
                 </button>
               )}
             </div>

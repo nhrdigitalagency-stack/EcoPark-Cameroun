@@ -44,12 +44,16 @@ interface ReservationsViewProps {
   initialSearch?: string;
   onClearInitial?: () => void;
   onNavigate?: (section: NavSection, payload?: { openModal?: string; searchId?: string }) => void;
+  routeSegments?: string[];
+  onSubPathChange?: (segments: string[]) => void;
 }
 
 export function ReservationsView({
   initialSearch,
   onClearInitial,
   onNavigate,
+  routeSegments,
+  onSubPathChange,
 }: ReservationsViewProps) {
   const {
     state,
@@ -66,9 +70,13 @@ export function ReservationsView({
   const currency = state.settings.currency;
   const today = getTodayYmd(tz);
 
-  const [viewMode, setViewMode] = useState<'list' | 'calendar'>('list');
+  const [viewMode, setViewMode] = useState<'list' | 'calendar'>(() =>
+    routeSegments?.[0] === 'calendrier' ? 'calendar' : 'list'
+  );
   const [query, setQuery] = useState(initialSearch ?? '');
-  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useState<string>(() =>
+    routeSegments?.[0] === 'liste' && routeSegments[1] ? routeSegments[1] : 'all'
+  );
   const [dateFilter, setDateFilter] = useState<string>('');
 
   useEffect(() => {
@@ -83,8 +91,18 @@ export function ReservationsView({
     return new Date(d.getFullYear(), d.getMonth(), 1);
   });
 
-  const [newModalOpen, setNewModalOpen] = useState(false);
-  const [selectedResId, setSelectedResId] = useState<string | null>(null);
+  const [newModalOpen, setNewModalOpen] = useState(
+    () => routeSegments?.[0] === 'nouvelle-reservation'
+  );
+  const [selectedResId, setSelectedResId] = useState<string | null>(() => {
+    if (routeSegments?.[0] === 'dossier' && routeSegments[1]) {
+      const ref = routeSegments[1].toLowerCase();
+      return state.reservations.find((r) => r.ref.toLowerCase() === ref)?.id ?? null;
+    }
+    return null;
+  });
+
+
 
   // New Reservation Form
   const [customerName, setCustomerName] = useState('');

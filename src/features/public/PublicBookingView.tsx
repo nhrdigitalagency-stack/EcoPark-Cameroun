@@ -34,23 +34,60 @@ const PUBLIC_SLOTS = [
 interface PublicBookingViewProps {
   standalone?: boolean;
   onBackToLogin?: () => void;
+  onSubPathChange?: (segments: string[]) => void;
 }
 
-export function PublicBookingView({ standalone = false, onBackToLogin }: PublicBookingViewProps) {
+export function PublicBookingView({
+  standalone = false,
+  onBackToLogin,
+  onSubPathChange,
+}: PublicBookingViewProps) {
   const { state, submitPublicBooking } = useParkStore();
-  const currency = state.settings.currency;
-  const tz = state.settings.timezone;
+  const [remotePublicServices, setRemotePublicServices] = useState<typeof state.services>([]);
+  const [remoteParkMeta, setRemoteParkMeta] = useState<Partial<typeof state.settings> | null>(null);
+
+  useEffect(() => {
+    if (!standalone) return;
+    let active = true;
+    fetch('/api/public/catalog')
+      .then((r) => (r.ok ? r.json() : null))
+      .then(
+        (
+          data: {
+            ok?: boolean;
+            settings?: Partial<typeof state.settings> | null;
+            services?: typeof state.services;
+          } | null
+        ) => {
+          if (!active || !data?.ok) return;
+          if (data.settings) setRemoteParkMeta(data.settings);
+          if (Array.isArray(data.services) && data.services.length > 0) {
+            setRemotePublicServices(data.services);
+          }
+        }
+      )
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [standalone]);
+
+  const effectiveSettings = useMemo(
+    () => ({ ...state.settings, ...(remoteParkMeta ?? {}) }),
+    [state.settings, remoteParkMeta]
+  );
+  const currency = effectiveSettings.currency;
+  const tz = effectiveSettings.timezone;
   const today = getTodayYmd(tz);
 
-  const publicServices = useMemo(
-    () =>
-      state.services.filter(
-        (s) =>
-          s.isActive &&
-          ['entree', 'visite_guidee', 'loisir', 'restauration', 'espace'].includes(s.category)
-      ),
-    [state.services]
-  );
+  const publicServices = useMemo(() => {
+    const localPublic = state.services.filter(
+      (s) =>
+        s.isActive &&
+        ['entree', 'visite_guidee', 'loisir', 'restauration', 'espace'].includes(s.category)
+    );
+    return localPublic.length > 0 ? localPublic : remotePublicServices;
+  }, [state.services, remotePublicServices]);
 
   const [reservationDate, setReservationDate] = useState(today);
   const [timeSlot, setTimeSlot] = useState(PUBLIC_SLOTS[0]);
@@ -133,7 +170,7 @@ export function PublicBookingView({ standalone = false, onBackToLogin }: PublicB
     [state.reservations, reservationDate]
   );
 
-  const remainingCapacity = Math.max(0, state.settings.maxCapacity - bookedForSelectedDay);
+  const remainingCapacity = Math.max(0, effectiveSettings.maxCapacity - bookedForSelectedDay);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -191,7 +228,7 @@ export function PublicBookingView({ standalone = false, onBackToLogin }: PublicB
             expectedAmountFormatted: formatCurrency(reservation.expectedAmount, currency),
             depositPaidFormatted: formatCurrency(payment?.amount ?? 0, currency),
             qrDataUrl,
-            parkName: state.settings.parkName,
+            parkName: effectiveSettings.parkName,
           }),
         });
         const mailJson = (await mailResp.json()) as {
@@ -217,6 +254,19 @@ export function PublicBookingView({ standalone = false, onBackToLogin }: PublicB
           'Mode hors ligne ou serveur e-mail non configuré : téléchargez votre billet PDF ci-dessous.';
       }
 
+      // Best-effort cloud persistence for standalone online bookings so staff receive them immediately
+      if (standalone) {
+        fetch('/api/public/booking', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            reservation,
+            ticket,
+            payment,
+          }),
+        }).catch(() => undefined);
+      }
+
       setConfirmed({
         reservation,
         ticket,
@@ -225,6 +275,7 @@ export function PublicBookingView({ standalone = false, onBackToLogin }: PublicB
         emailStatus,
         emailMessage,
       });
+      onSubPathChange?.(['confirmation', reservation.ref]);
       toast.success(`Réservation ${reservation.ref} validée !`);
     } finally {
       setSubmitting(false);
@@ -233,6 +284,7 @@ export function PublicBookingView({ standalone = false, onBackToLogin }: PublicB
 
   const resetForm = () => {
     setConfirmed(null);
+    onSubPathChange?.([]);
     setCustomerName('');
     setCustomerPhone('');
     setCustomerEmail('');
@@ -250,14 +302,14 @@ export function PublicBookingView({ standalone = false, onBackToLogin }: PublicB
             <div className="flex items-center gap-3">
               <div className="w-11 h-11 rounded-[10px] bg-white p-1 shrink-0">
                 <img
-                  src={state.settings.logoUrl}
-                  alt={state.settings.parkName}
+                  src={effectiveSettings.logoUrl}
+                  alt={effectiveSettings.parkName}
                   className="w-full h-full object-contain"
                 />
               </div>
               <div>
                 <h1 className="text-base sm:text-lg font-extrabold tracking-tight">
-                  {state.settings.parkName}
+                  {effectiveSettings.parkName}
                 </h1>
                 <p className="text-xs text-[#E8F5E0]/80">
                   Portail officiel de réservation en ligne & billetterie QR
@@ -293,7 +345,7 @@ export function PublicBookingView({ standalone = false, onBackToLogin }: PublicB
             <button
               type="button"
               onClick={async () => {
-                const url = `${window.location.origin}${window.location.pathname}?mode=public`;
+                const url = `${window.location.origin}/portail-public`;
                 try {
                   await navigator.clipboard.writeText(url);
                   toast.success('Lien public copié dans le presse-papiers.');
@@ -304,7 +356,7 @@ export function PublicBookingView({ standalone = false, onBackToLogin }: PublicB
               className="text-xs font-mono font-semibold text-[#0E5A33] bg-[#E8F5E0] hover:bg-[#d8efc9] px-3 py-2 rounded-[8px] whitespace-nowrap self-start sm:self-center inline-flex items-center gap-1.5 cursor-pointer transition-colors"
             >
               <Copy className="w-3.5 h-3.5" />
-              <span>Copier le lien public (?mode=public)</span>
+              <span>Copier le lien public (/portail-public)</span>
             </button>
           </div>
         )}
@@ -404,7 +456,7 @@ export function PublicBookingView({ standalone = false, onBackToLogin }: PublicB
                 </button>
                 <button
                   type="button"
-                  onClick={() => void exportTicketPdf(confirmed.ticket, state.settings, 'A6')}
+                  onClick={() => void exportTicketPdf(confirmed.ticket, effectiveSettings, 'A6')}
                   className="min-h-[42px] px-5 rounded-[10px] bg-[#0E5A33] hover:bg-[#0A3F25] text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
                 >
                   <Download className="w-4 h-4" />
@@ -422,7 +474,7 @@ export function PublicBookingView({ standalone = false, onBackToLogin }: PublicB
             >
               <div>
                 <h2 className="text-lg font-extrabold text-[#14281D]">
-                  Réservez votre visite à {state.settings.parkName}
+                  Réservez votre visite à {effectiveSettings.parkName}
                 </h2>
                 <p className="text-xs text-[#5F7367] mt-1">
                   Choisissez votre créneau, vos billets et recevez votre QR code d’accès rapide à l’entrée.
@@ -791,18 +843,30 @@ export function PublicBookingView({ standalone = false, onBackToLogin }: PublicB
                   <ShieldCheck className="w-4 h-4 text-[#0E5A33]" />
                   <span>Informations pratiques</span>
                 </div>
-                <div className="flex items-start gap-2">
-                  <MapPin className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[#0E5A33]" />
-                  <span>{state.settings.address}</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Clock className="w-3.5 h-3.5 shrink-0 text-[#0E5A33]" />
-                  <span>Ouvert : {state.settings.openingHours}</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Phone className="w-3.5 h-3.5 shrink-0 text-[#0E5A33]" />
-                  <span>{state.settings.phone}</span>
-                </div>
+                {effectiveSettings.address && (
+                  <div className="flex items-start gap-2">
+                    <MapPin className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[#0E5A33]" />
+                    <span>{effectiveSettings.address}</span>
+                  </div>
+                )}
+                {effectiveSettings.openingHours && (
+                  <div className="flex items-center gap-2">
+                    <Clock className="w-3.5 h-3.5 shrink-0 text-[#0E5A33]" />
+                    <span>Ouvert : {effectiveSettings.openingHours}</span>
+                  </div>
+                )}
+                {effectiveSettings.phone && (
+                  <div className="flex items-center gap-2">
+                    <Phone className="w-3.5 h-3.5 shrink-0 text-[#0E5A33]" />
+                    <span>{effectiveSettings.phone}</span>
+                  </div>
+                )}
+                {effectiveSettings.email && (
+                  <div className="flex items-center gap-2">
+                    <Mail className="w-3.5 h-3.5 shrink-0 text-[#0E5A33]" />
+                    <span>{effectiveSettings.email}</span>
+                  </div>
+                )}
               </div>
             </aside>
           </div>

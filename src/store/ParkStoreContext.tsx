@@ -449,6 +449,9 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
   const stateRef = useRef<ParkStateSnapshot>(state);
   const suppressCloudPushRef = useRef<boolean>(true);
   const cloudSyncInFlightRef = useRef<boolean>(false);
+  const tabIdRef = useRef<string>(generateUuid());
+  const skipBroadcastRef = useRef<boolean>(false);
+  const lastSyncedJsonRef = useRef<string>('');
 
   useEffect(() => {
     stateRef.current = state;
@@ -468,7 +471,7 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
   // Check whether first-run Super Admin password setup is required on server
   useEffect(() => {
     let active = true;
-    fetch('/api/auth/status')
+    fetch('/api/auth/status', { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null))
       .then((data: { needsAdminBootstrap?: boolean } | null) => {
         if (active && data) {
@@ -526,11 +529,19 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
   // Persist sanitized state to localStorage + IndexedDB & broadcast to other tabs
   useEffect(() => {
     const clean = sanitizeSnapshotForClient(state);
+    const shouldSkipBroadcast = skipBroadcastRef.current;
+    skipBroadcastRef.current = false;
+
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(clean));
-      if (typeof BroadcastChannel !== 'undefined') {
+      const serialized = JSON.stringify(clean);
+      if (serialized === lastSyncedJsonRef.current) {
+        return;
+      }
+      lastSyncedJsonRef.current = serialized;
+      localStorage.setItem(STORAGE_KEY, serialized);
+      if (!shouldSkipBroadcast && typeof BroadcastChannel !== 'undefined') {
         const ch = new BroadcastChannel(CHANNEL_NAME);
-        ch.postMessage({ type: 'STATE_SYNC', state: clean });
+        ch.postMessage({ type: 'STATE_SYNC', senderId: tabIdRef.current, state: clean });
         ch.close();
       }
     } catch {
@@ -569,7 +580,17 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
       ch = new BroadcastChannel(CHANNEL_NAME);
       ch.onmessage = (evt) => {
         if (evt.data?.type === 'STATE_SYNC' && evt.data.state) {
-          setState(evt.data.state as ParkStateSnapshot);
+          if (evt.data.senderId === tabIdRef.current) return;
+          const incoming = normalizeSnapshot(evt.data.state as ParkStateSnapshot);
+          try {
+            const serialized = JSON.stringify(incoming);
+            if (serialized === lastSyncedJsonRef.current) return;
+          } catch {
+            // proceed with normalized snapshot if stringify fails
+          }
+          skipBroadcastRef.current = true;
+          suppressCloudPushRef.current = true;
+          setState(incoming);
         }
       };
     }
@@ -845,84 +866,118 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
             'Connexion initiale requise en ligne pour vérifier le mot de passe sur le serveur sécurisé.',
         };
       }
+      let resp: Response;
+      let rawText = '';
       try {
-        const resp = await fetch('/api/auth/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ identifier: normalized, password }),
-        });
-        const json = (await resp.json()) as {
-          ok?: boolean;
-          message?: string;
-          token?: string;
-          user?: StaffUser;
-          snapshot?: ParkStateSnapshot | null;
+        const doLoginFetch = async () => {
+          const controller = new AbortController();
+          const timer = window.setTimeout(() => controller.abort(), 10000);
+          try {
+            return await fetch('/api/auth/login', {
+              method: 'POST',
+              cache: 'no-store',
+              credentials: 'same-origin',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ identifier: normalized, password }),
+              signal: controller.signal,
+            });
+          } finally {
+            window.clearTimeout(timer);
+          }
         };
 
-        if (!resp.ok || !json.ok || !json.token || !json.user) {
-          setState((prev) => {
-            const next = { ...prev, auditLogs: [...prev.auditLogs] };
-            const foundLocal = prev.users.find(
-              (u) => u.email.toLowerCase() === normalized || u.username.toLowerCase() === normalized
-            );
-            appendAudit(
-              next,
-              foundLocal ?? null,
-              'LOGIN_FAILED',
-              'auth',
-              normalized,
-              'refuse',
-              json.message || 'Identifiant ou mot de passe incorrect'
-            );
-            return next;
-          });
-          return {
-            ok: false,
-            code: 'INVALID_CREDENTIALS',
-            message: json.message || 'Identifiant ou mot de passe incorrect.',
-          };
+        try {
+          resp = await doLoginFetch();
+        } catch {
+          await new Promise((r) => setTimeout(r, 350));
+          resp = await doLoginFetch();
         }
-
-        const authedUser = json.user;
-        authTokenRef.current = json.token;
-        setAuthToken(json.token);
-        setNeedsAdminBootstrap(false);
-
-        const now = new Date().toISOString();
-        setState((prev) => {
-          const mergedBase = json.snapshot
-            ? normalizeSnapshot(mergeParkSnapshots(normalizeSnapshot(json.snapshot), prev))
-            : prev;
-          const exists = mergedBase.users.some((u) => u.id === authedUser.id);
-          const users = exists
-            ? mergedBase.users.map((u) =>
-                u.id === authedUser.id ? { ...u, ...authedUser, passwordHash: '', lastSignInAt: now } : u
-              )
-            : [...mergedBase.users, { ...authedUser, passwordHash: '', lastSignInAt: now }];
-          const next: ParkStateSnapshot = {
-            ...mergedBase,
-            updatedAt: now,
-            users,
-            auditLogs: [...mergedBase.auditLogs],
-          };
-          appendAudit(next, authedUser, 'LOGIN', 'auth', authedUser.id, 'succes', `Connexion sécurisée de ${authedUser.fullName}`);
-          return next;
-        });
-
-        if (json.snapshot?.syncRevision) {
-          setCloudRevision(json.snapshot.syncRevision);
-        }
-        setLastCloudSyncAt(now);
-        setCloudSyncStatus('synced');
-        setCurrentUserId(authedUser.id);
-        return { ok: true, message: `Bienvenue, ${authedUser.fullName}.`, data: authedUser };
-      } catch {
+        rawText = await resp.text();
+      } catch (err) {
+        const isAbort = err instanceof Error && err.name === 'AbortError';
         return {
           ok: false,
           code: 'SERVER_UNREACHABLE',
-          message: 'Impossible de joindre le serveur d’authentification.',
+          message: isAbort
+            ? 'Le serveur d’authentification met trop de temps à répondre. Réessayez.'
+            : 'Serveur d’authentification temporairement indisponible. Rechargez la page puis réessayez.',
         };
       }
+
+      let json: {
+        ok?: boolean;
+        message?: string;
+        token?: string;
+        user?: StaffUser;
+        snapshot?: ParkStateSnapshot | null;
+      };
+      try {
+        json = rawText ? (JSON.parse(rawText) as typeof json) : {};
+      } catch {
+        return {
+          ok: false,
+          code: 'SERVER_INVALID_RESPONSE',
+          message: `Réponse invalide du serveur d’authentification (HTTP ${resp.status}).`,
+        };
+      }
+
+      if (!resp.ok || !json.ok || !json.token || !json.user) {
+        setState((prev) => {
+          const next = { ...prev, auditLogs: [...prev.auditLogs] };
+          const foundLocal = prev.users.find(
+            (u) => u.email.toLowerCase() === normalized || u.username.toLowerCase() === normalized
+          );
+          appendAudit(
+            next,
+            foundLocal ?? null,
+            'LOGIN_FAILED',
+            'auth',
+            normalized,
+            'refuse',
+            json.message || 'Identifiant ou mot de passe incorrect'
+          );
+          return next;
+        });
+        return {
+          ok: false,
+          code: 'INVALID_CREDENTIALS',
+          message: json.message || 'Identifiant ou mot de passe incorrect.',
+        };
+      }
+
+      const authedUser = json.user;
+      authTokenRef.current = json.token;
+      setAuthToken(json.token);
+      setNeedsAdminBootstrap(false);
+
+      const now = new Date().toISOString();
+      setState((prev) => {
+        const mergedBase = json.snapshot
+          ? normalizeSnapshot(mergeParkSnapshots(normalizeSnapshot(json.snapshot), prev))
+          : prev;
+        const exists = mergedBase.users.some((u) => u.id === authedUser.id);
+        const users = exists
+          ? mergedBase.users.map((u) =>
+              u.id === authedUser.id ? { ...u, ...authedUser, passwordHash: '', lastSignInAt: now } : u
+            )
+          : [...mergedBase.users, { ...authedUser, passwordHash: '', lastSignInAt: now }];
+        const next: ParkStateSnapshot = {
+          ...mergedBase,
+          updatedAt: now,
+          users,
+          auditLogs: [...mergedBase.auditLogs],
+        };
+        appendAudit(next, authedUser, 'LOGIN', 'auth', authedUser.id, 'succes', `Connexion sécurisée de ${authedUser.fullName}`);
+        return next;
+      });
+
+      if (json.snapshot?.syncRevision) {
+        setCloudRevision(json.snapshot.syncRevision);
+      }
+      setLastCloudSyncAt(now);
+      setCloudSyncStatus('synced');
+      setCurrentUserId(authedUser.id);
+      return { ok: true, message: `Bienvenue, ${authedUser.fullName}.`, data: authedUser };
     },
     [isOffline]
   );
@@ -3197,65 +3252,64 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
     }
 
     let synced = 0;
-    let conflicts = 0;
+    const conflicts = 0;
     const now = new Date().toISOString();
 
-    setState((prev) => {
-      const next: ParkStateSnapshot = {
-        ...prev,
-        counters: { ...prev.counters },
-        visits: [...prev.visits],
-        reservations: [...prev.reservations],
-        payments: [...prev.payments],
-        auditLogs: [...prev.auditLogs],
+    const prev = stateRef.current;
+    const next: ParkStateSnapshot = {
+      ...prev,
+      counters: { ...prev.counters },
+      visits: [...prev.visits],
+      reservations: [...prev.reservations],
+      payments: [...prev.payments],
+      auditLogs: [...prev.auditLogs],
+    };
+
+    const updatedOps = outbox.map((op) => {
+      if (op.status !== 'pending') return op;
+
+      let serverRef = op.tempRef;
+      if (op.opType === 'REGISTER_ENTRY' && op.tempRef.startsWith('TMP-')) {
+        serverRef = nextCounterRef(next, 'VIS');
+        next.visits = next.visits.map((v) =>
+          v.clientOpId === op.clientOpId ? { ...v, ref: serverRef, isTemporary: false } : v
+        );
+      } else if (op.opType === 'CREATE_RESERVATION' && op.tempRef.startsWith('TMP-')) {
+        serverRef = nextCounterRef(next, 'RES');
+        next.reservations = next.reservations.map((r) =>
+          r.ref === op.tempRef ? { ...r, ref: serverRef } : r
+        );
+      } else if (op.opType === 'RECORD_PAYMENT' && op.tempRef.startsWith('TMP-')) {
+        serverRef = nextCounterRef(next, 'PAY');
+        const recRef = nextCounterRef(next, 'REC');
+        next.payments = next.payments.map((p) =>
+          p.clientOpId === op.clientOpId
+            ? { ...p, ref: serverRef, receiptRef: recRef, isTemporary: false }
+            : p
+        );
+      }
+
+      synced++;
+      return {
+        ...op,
+        status: 'done' as const,
+        serverRef,
+        attempts: op.attempts + 1,
       };
-
-      const updatedOps = outbox.map((op) => {
-        if (op.status !== 'pending') return op;
-
-        let serverRef = op.tempRef;
-        if (op.opType === 'REGISTER_ENTRY' && op.tempRef.startsWith('TMP-')) {
-          serverRef = nextCounterRef(next, 'VIS');
-          next.visits = next.visits.map((v) =>
-            v.clientOpId === op.clientOpId ? { ...v, ref: serverRef, isTemporary: false } : v
-          );
-        } else if (op.opType === 'CREATE_RESERVATION' && op.tempRef.startsWith('TMP-')) {
-          serverRef = nextCounterRef(next, 'RES');
-          next.reservations = next.reservations.map((r) =>
-            r.ref === op.tempRef ? { ...r, ref: serverRef } : r
-          );
-        } else if (op.opType === 'RECORD_PAYMENT' && op.tempRef.startsWith('TMP-')) {
-          serverRef = nextCounterRef(next, 'PAY');
-          const recRef = nextCounterRef(next, 'REC');
-          next.payments = next.payments.map((p) =>
-            p.clientOpId === op.clientOpId
-              ? { ...p, ref: serverRef, receiptRef: recRef, isTemporary: false }
-              : p
-          );
-        }
-
-        synced++;
-        return {
-          ...op,
-          status: 'done' as const,
-          serverRef,
-          attempts: op.attempts + 1,
-        };
-      });
-
-      setOutbox(updatedOps);
-      appendAudit(
-        next,
-        currentUser,
-        'SYNC_BATCH',
-        'sync',
-        `batch-${now.slice(11, 19)}`,
-        'succes',
-        `Synchronisation de ${synced} opération(s) hors ligne (${conflicts} conflit)`
-      );
-      return next;
     });
 
+    appendAudit(
+      next,
+      currentUser,
+      'SYNC_BATCH',
+      'sync',
+      `batch-${now.slice(11, 19)}`,
+      'succes',
+      `Synchronisation de ${synced} opération(s) hors ligne (${conflicts} conflit)`
+    );
+
+    setState(next);
+    setOutbox(updatedOps);
     setLastSyncAt(now);
     return { synced, conflicts };
   }, [isOffline, outbox, currentUser]);

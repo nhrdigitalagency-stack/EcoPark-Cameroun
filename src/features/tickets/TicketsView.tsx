@@ -28,6 +28,8 @@ interface TicketsViewProps {
   initialOpenModal?: string;
   initialSearch?: string;
   onClearInitial?: () => void;
+  routeSegments?: string[];
+  onSubPathChange?: (segments: string[]) => void;
 }
 
 function playFeedbackTone(success: boolean) {
@@ -49,7 +51,13 @@ function playFeedbackTone(success: boolean) {
   }
 }
 
-export function TicketsView({ initialOpenModal, initialSearch, onClearInitial }: TicketsViewProps) {
+export function TicketsView({
+  initialOpenModal,
+  initialSearch,
+  onClearInitial,
+  routeSegments,
+  onSubPathChange,
+}: TicketsViewProps) {
   const {
     state,
     currentUser,
@@ -65,16 +73,29 @@ export function TicketsView({ initialOpenModal, initialSearch, onClearInitial }:
 
   const activeServices = useMemo(() => state.services.filter((s) => s.isActive), [state.services]);
 
-  const [activeTab, setActiveTab] = useState<'scanner' | 'list'>(
-    initialOpenModal === 'scanner' || !PERMISSIONS.canIssueTicket(currentUser) ? 'scanner' : 'list'
-  );
+  const [activeTab, setActiveTab] = useState<'scanner' | 'list'>(() => {
+    if (routeSegments?.[0] === 'scanner') return 'scanner';
+    if (routeSegments?.[0] === 'registre' || routeSegments?.[0] === 'billet') return 'list';
+    return initialOpenModal === 'scanner' || !PERMISSIONS.canIssueTicket(currentUser)
+      ? 'scanner'
+      : 'list';
+  });
   const [ticketQuery, setTicketQuery] = useState(initialSearch ?? '');
   const [ticketStatusFilter, setTicketStatusFilter] = useState<string>('all');
-  const [issueModalOpen, setIssueModalOpen] = useState(false);
-  const [previewTicket, setPreviewTicket] = useState<Ticket | null>(null);
+  const [issueModalOpen, setIssueModalOpen] = useState(
+    () => routeSegments?.[0] === 'nouveau-billet'
+  );
+  const [previewTicket, setPreviewTicket] = useState<Ticket | null>(() => {
+    if (routeSegments?.[0] === 'billet' && routeSegments[1]) {
+      return state.tickets.find((t) => t.ref === routeSegments[1]) ?? null;
+    }
+    return null;
+  });
   const [previewQrUrl, setPreviewQrUrl] = useState<string>('');
   const [cancelReason, setCancelReason] = useState('');
   const [showCancelBox, setShowCancelBox] = useState(false);
+
+
 
   // Issue ticket form
   const [holderLabel, setHolderLabel] = useState('');

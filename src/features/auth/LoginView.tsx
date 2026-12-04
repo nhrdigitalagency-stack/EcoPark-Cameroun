@@ -5,10 +5,16 @@ import { LOGIN_HERO_IMAGE_URL, OFFICIAL_LOGO_URL } from '../../data/seed';
 import { useParkStore } from '../../store/ParkStoreContext';
 
 interface LoginViewProps {
+  initialAuthSubPath?: string;
+  onAuthSubPathChange?: (sub: string) => void;
   onOpenPublicPortal?: () => void;
 }
 
-export function LoginView({ onOpenPublicPortal }: LoginViewProps) {
+export function LoginView({
+  initialAuthSubPath = '',
+  onAuthSubPathChange,
+  onOpenPublicPortal,
+}: LoginViewProps) {
   const {
     state,
     login,
@@ -16,7 +22,22 @@ export function LoginView({ onOpenPublicPortal }: LoginViewProps) {
     needsAdminBootstrap,
     requestPasswordReset,
   } = useParkStore();
-  const [mode, setMode] = useState<'login' | 'forgot' | 'forgot_sent'>('login');
+  const [mode, setMode] = useState<'login' | 'forgot' | 'forgot_sent'>(() =>
+    initialAuthSubPath === 'mot-de-passe-oublie'
+      ? 'forgot'
+      : initialAuthSubPath === 'reinitialisation-envoyee'
+      ? 'forgot_sent'
+      : 'login'
+  );
+
+  const changeMode = (nextMode: 'login' | 'forgot' | 'forgot_sent') => {
+    setMode(nextMode);
+    if (!needsAdminBootstrap) {
+      if (nextMode === 'forgot') onAuthSubPathChange?.('mot-de-passe-oublie');
+      else if (nextMode === 'forgot_sent') onAuthSubPathChange?.('reinitialisation-envoyee');
+      else onAuthSubPathChange?.('');
+    }
+  };
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -69,7 +90,7 @@ export function LoginView({ onOpenPublicPortal }: LoginViewProps) {
       setError(res.message);
       return;
     }
-    setMode('forgot_sent');
+    changeMode('forgot_sent');
   };
 
   return (
@@ -274,7 +295,7 @@ export function LoginView({ onOpenPublicPortal }: LoginViewProps) {
                       type="button"
                       onClick={() => {
                         setResetEmail(identifier.includes('@') ? identifier : '');
-                        setMode('forgot');
+                        changeMode('forgot');
                       }}
                       className="text-xs font-semibold text-[#0E5A33] hover:underline cursor-pointer"
                     >
@@ -345,7 +366,7 @@ export function LoginView({ onOpenPublicPortal }: LoginViewProps) {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setMode('login')}
+                  onClick={() => changeMode('login')}
                   className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 text-sm font-medium text-[#5F7367] hover:text-[#14281D] cursor-pointer"
                 >
                   <ArrowLeft className="w-4 h-4" />
@@ -368,7 +389,7 @@ export function LoginView({ onOpenPublicPortal }: LoginViewProps) {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setMode('login')}
+                  onClick={() => changeMode('login')}
                   className="w-full min-h-[44px] rounded-[10px] border border-[#E2E8DF] text-sm font-semibold text-[#14281D] hover:bg-[#F5F7F3] cursor-pointer"
                 >
                   Retour à la connexion

@@ -140,7 +140,7 @@ export function exportReportToPdf(params: {
   autoTable(doc, {
     startY,
     head: [headers],
-    body: rows,
+    body: rows.length > 0 ? rows : [['Aucune donnée sur cette période']],
     styles: { fontSize: 8.5, cellPadding: 2.5, textColor: [20, 40, 29] },
     headStyles: { fillColor: [14, 90, 51], textColor: [255, 255, 255], fontStyle: 'bold' },
     alternateRowStyles: { fillColor: [248, 250, 247] },
@@ -149,15 +149,12 @@ export function exportReportToPdf(params: {
 
   // Footer
   const pageCount = doc.getNumberOfPages();
+  const footerInfo = [settings.parkName, settings.address, settings.phone].filter(Boolean).join(' · ');
   for (let i = 1; i <= pageCount; i++) {
     doc.setPage(i);
     doc.setFontSize(8);
     doc.setTextColor(95, 115, 103);
-    doc.text(
-      `${settings.parkName} · ${settings.address} · ${settings.phone}`,
-      14,
-      202
-    );
+    doc.text(footerInfo, 14, 202);
     doc.text(`Page ${i} / ${pageCount}`, 283, 202, { align: 'right' });
   }
 

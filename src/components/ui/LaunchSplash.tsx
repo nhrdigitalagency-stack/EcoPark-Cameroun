@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { OFFICIAL_LOGO_URL } from '../../data/seed';
 
 interface LaunchSplashProps {
@@ -51,18 +51,21 @@ const LEAVES: LeafSpec[] = Array.from({ length: 18 }, (_, i) => {
 export function LaunchSplash({ onComplete, durationMs = 5000 }: LaunchSplashProps) {
   const [progress, setProgress] = useState(0);
   const [exiting, setExiting] = useState(false);
+  const skipTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     const start = performance.now();
     let rafId = 0;
     let finished = false;
+    let exitTriggered = false;
 
     const tick = (now: number) => {
       const elapsed = now - start;
       const ratio = Math.min(1, elapsed / durationMs);
       setProgress(Math.round(ratio * 100));
 
-      if (elapsed >= durationMs - 420 && !exiting) {
+      if (elapsed >= durationMs - 420 && !exitTriggered) {
+        exitTriggered = true;
         setExiting(true);
       }
 
@@ -77,13 +80,21 @@ export function LaunchSplash({ onComplete, durationMs = 5000 }: LaunchSplashProp
     };
 
     rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
+    return () => {
+      cancelAnimationFrame(rafId);
+      if (skipTimerRef.current !== null) {
+        window.clearTimeout(skipTimerRef.current);
+      }
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [durationMs]);
 
   const handleSkip = () => {
     setExiting(true);
-    setTimeout(onComplete, 220);
+    if (skipTimerRef.current !== null) {
+      window.clearTimeout(skipTimerRef.current);
+    }
+    skipTimerRef.current = window.setTimeout(onComplete, 220);
   };
 
   const statusLabel =

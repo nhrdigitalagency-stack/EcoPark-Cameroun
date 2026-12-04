@@ -37,7 +37,15 @@ function addDaysYmd(baseYmd: string, offset: number): string {
   return dt.toISOString().slice(0, 10);
 }
 
-export function ExtendedModulesView() {
+interface ExtendedModulesViewProps {
+  routeSegments?: string[];
+  onSubPathChange?: (segments: string[]) => void;
+}
+
+export function ExtendedModulesView({
+  routeSegments,
+  onSubPathChange,
+}: ExtendedModulesViewProps = {}) {
   const {
     state,
     currentUser,
@@ -54,10 +62,17 @@ export function ExtendedModulesView() {
   const tz = state.settings.timezone;
   const today = getTodayYmd(tz);
 
-  const [activeTab, setActiveTab] = useState<'spaces' | 'restaurant' | 'lodges'>('spaces');
+  const [activeTab, setActiveTab] = useState<'spaces' | 'restaurant' | 'lodges'>(() => {
+    const seg0 = routeSegments?.[0];
+    if (seg0 === 'restauration') return 'restaurant';
+    if (seg0 === 'hebergements' || seg0 === 'nouveau-sejour' || seg0 === 'nouveau-lodge') return 'lodges';
+    return 'spaces';
+  });
 
   // --- SPACES STATE ---
-  const [spaceModalOpen, setSpaceModalOpen] = useState(false);
+  const [spaceModalOpen, setSpaceModalOpen] = useState(
+    () => routeSegments?.[0] === 'nouvel-espace' || routeSegments?.[1] === 'nouvel-espace'
+  );
   const [spaceName, setSpaceName] = useState(SPACE_PRESETS[0].name);
   const [spaceType, setSpaceType] = useState<SpaceBooking['spaceType']>('paillote');
   const [eventTitle, setEventTitle] = useState('');
@@ -86,8 +101,12 @@ export function ExtendedModulesView() {
   const [itemQtyMap, setItemQtyMap] = useState<Record<string, number>>({});
 
   // --- LODGES STATE ---
-  const [lodgeModalOpen, setLodgeModalOpen] = useState(false);
-  const [newUnitModalOpen, setNewUnitModalOpen] = useState(false);
+  const [lodgeModalOpen, setLodgeModalOpen] = useState(
+    () => routeSegments?.[0] === 'nouveau-sejour' || routeSegments?.[1] === 'nouveau-sejour'
+  );
+  const [newUnitModalOpen, setNewUnitModalOpen] = useState(
+    () => routeSegments?.[0] === 'nouveau-lodge' || routeSegments?.[1] === 'nouveau-lodge'
+  );
   const [unitName, setUnitName] = useState('');
   const [unitCapacity, setUnitCapacity] = useState(2);
   const [unitRate, setUnitRate] = useState(35000);
@@ -99,6 +118,8 @@ export function ExtendedModulesView() {
   const [checkOut, setCheckOut] = useState(() => addDaysYmd(today, 2));
   const [lodgeGuests, setLodgeGuests] = useState(2);
   const [lodgeNotes, setLodgeNotes] = useState('');
+
+
 
   useEffect(() => {
     if (state.lodges.length === 0) {

@@ -34,7 +34,12 @@ import type { NavSection } from '../../types/ecopark';
 import { VisitStatusLabel } from '../../components/ui/StatusIndicator';
 
 interface DashboardViewProps {
-  onNavigate: (section: NavSection, payload?: { openModal?: string; searchId?: string }) => void;
+  onNavigate: (
+    section: NavSection,
+    payload?: { openModal?: string; searchId?: string; subSegments?: string[] }
+  ) => void;
+  routeSegments?: string[];
+  onSubPathChange?: (segments: string[]) => void;
 }
 
 function getHourInTz(iso: string, tz: string): number {
@@ -51,7 +56,11 @@ function getHourInTz(iso: string, tz: string): number {
   }
 }
 
-export function DashboardView({ onNavigate }: DashboardViewProps) {
+export function DashboardView({
+  onNavigate,
+  routeSegments,
+  onSubPathChange,
+}: DashboardViewProps) {
   const {
     state,
     currentUser,
@@ -60,7 +69,20 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
     userNotifications,
     outbox,
   } = useParkStore();
-  const [periodDays, setPeriodDays] = useState<7 | 30>(7);
+  const seg0 = routeSegments?.[0];
+  const [periodDays, setPeriodDays] = useState<7 | 30>(() =>
+    seg0 === '30-jours' ? 30 : 7
+  );
+
+  React.useEffect(() => {
+    if (seg0 === '30-jours' && periodDays !== 30) setPeriodDays(30);
+    else if (!seg0 && periodDays !== 7) setPeriodDays(7);
+  }, [seg0]);
+
+  const handleSelectPeriod = (days: 7 | 30) => {
+    setPeriodDays(days);
+    onSubPathChange?.(days === 30 ? ['30-jours'] : []);
+  };
 
   const tz = state.settings.timezone;
   const currency = state.settings.currency;
@@ -333,7 +355,11 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
 
       {/* 4-Column KPI Strip */}
       <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 eco-stagger">
-        <div className="eco-neon-card rounded-[14px] p-5">
+        <button
+          type="button"
+          onClick={() => canAccessSection(currentUser, 'visitors') && onNavigate('visitors')}
+          className="eco-neon-card rounded-[14px] p-5 text-left cursor-pointer"
+        >
           <div className="flex items-center justify-between text-xs font-medium text-[#5F7367]">
             <span>Entrées du jour</span>
             <ArrowDownLeft className="w-4 h-4 text-[#16A34A]" aria-hidden="true" />
@@ -344,9 +370,16 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
           <div className="mt-1 text-xs text-[#5F7367]">
             {state.visits.filter((v) => getYmdFromIso(v.enteredAt, tz) === today).length} dossier(s) aujourd’hui
           </div>
-        </div>
+        </button>
 
-        <div className="eco-neon-card rounded-[14px] p-5">
+        <button
+          type="button"
+          onClick={() =>
+            canAccessSection(currentUser, 'visitors') &&
+            onNavigate('visitors', { openModal: 'active-only' })
+          }
+          className="eco-neon-card rounded-[14px] p-5 text-left cursor-pointer"
+        >
           <div className="flex items-center justify-between text-xs font-medium text-[#5F7367]">
             <span>Sorties du jour</span>
             <ArrowUpRight className="w-4 h-4 text-[#5F7367]" aria-hidden="true" />
@@ -357,9 +390,13 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
           <div className="mt-1 text-xs text-[#5F7367]">
             {state.visits.filter((v) => v.status === 'en_cours').length} visite(s) encore sur site
           </div>
-        </div>
+        </button>
 
-        <div className="eco-neon-card rounded-[14px] p-5">
+        <button
+          type="button"
+          onClick={() => canAccessSection(currentUser, 'reservations') && onNavigate('reservations')}
+          className="eco-neon-card rounded-[14px] p-5 text-left cursor-pointer"
+        >
           <div className="flex items-center justify-between text-xs font-medium text-[#5F7367]">
             <span>Réservations</span>
             <CalendarDays className="w-4 h-4 text-[#0E5A33]" aria-hidden="true" />
@@ -370,9 +407,17 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
           <div className="mt-1 text-xs text-[#5F7367]">
             {todayStats.resPending} en attente · {todayStats.resUpcoming} à venir
           </div>
-        </div>
+        </button>
 
-        <div className="eco-neon-card rounded-[14px] p-5">
+        <button
+          type="button"
+          onClick={() =>
+            canAccessSection(currentUser, 'cashier')
+              ? onNavigate('cashier')
+              : canAccessSection(currentUser, 'reports') && onNavigate('reports', { subSegments: ['recettes'] })
+          }
+          className="eco-neon-card rounded-[14px] p-5 text-left cursor-pointer"
+        >
           <div className="flex items-center justify-between text-xs font-medium text-[#5F7367]">
             <span>Recettes encaissées (jour)</span>
             <Wallet className="w-4 h-4 text-[#4CAF1F]" aria-hidden="true" />
@@ -383,7 +428,7 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
           <div className="mt-1 text-xs text-[#5F7367] tabular-nums">
             Semaine (7 j) : {formatCurrency(todayStats.revenueWeekNet, currency)}
           </div>
-        </div>
+        </button>
       </section>
 
       {/* Dynamic Recharts Row 1: Real-Time Hourly Visitor Affluence + Weekly Revenue Trends */}
@@ -533,7 +578,7 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
             <div className="flex items-center gap-1 p-1 rounded-[10px] bg-[#F5F7F3] border border-[#E2E8DF]">
               <button
                 type="button"
-                onClick={() => setPeriodDays(7)}
+                onClick={() => handleSelectPeriod(7)}
                 className={`px-3 py-1.5 text-xs font-semibold rounded-[8px] transition-colors cursor-pointer ${
                   periodDays === 7 ? 'bg-white text-[#0E5A33] shadow-xs' : 'text-[#5F7367] hover:text-[#14281D]'
                 }`}
@@ -542,7 +587,7 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
               </button>
               <button
                 type="button"
-                onClick={() => setPeriodDays(30)}
+                onClick={() => handleSelectPeriod(30)}
                 className={`px-3 py-1.5 text-xs font-semibold rounded-[8px] transition-colors cursor-pointer ${
                   periodDays === 30 ? 'bg-white text-[#0E5A33] shadow-xs' : 'text-[#5F7367] hover:text-[#14281D]'
                 }`}
@@ -791,6 +836,83 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
           </div>
         </section>
       </div>
+
+      {/* Detailed Audit Logging Module */}
+      {canAccessSection(currentUser, 'audit') && (
+        <section className="eco-neon-card rounded-[14px] p-6 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h2 className="text-base font-bold text-[#14281D]">
+                Journal d’audit détaillé en temps réel (Caisse, Admin & Sécurité)
+              </h2>
+              <p className="text-xs text-[#5F7367]">
+                Suivi de toutes les actions sensibles, modifications de caisse et connexions administrateur
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('audit')}
+              className="text-xs font-semibold text-[#0E5A33] hover:underline inline-flex items-center gap-1 cursor-pointer self-start sm:self-center"
+            >
+              <span>Voir tout le journal d’audit</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-[#E2E8DF] text-xs font-semibold text-[#5F7367]">
+                  <th className="py-2.5 pr-3">Horodatage</th>
+                  <th className="py-2.5 px-3">Auteur / Acteur</th>
+                  <th className="py-2.5 px-3">Module / Action</th>
+                  <th className="py-2.5 px-3">Détails de l’opération</th>
+                  <th className="py-2.5 pl-3 text-right">Statut</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E2E8DF] text-xs">
+                {(state.auditLogs ?? []).length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-6 text-center text-[#5F7367]">
+                      Aucun événement d’audit enregistré pour l’instant.
+                    </td>
+                  </tr>
+                ) : (
+                  (state.auditLogs ?? []).slice(0, 8).map((log) => (
+                    <tr key={log.id} className="hover:bg-[#F5F7F3]/70">
+                      <td className="py-2.5 pr-3 font-mono text-[#5F7367] whitespace-nowrap">
+                        {formatDateTime(log.at, tz)}
+                      </td>
+                      <td className="py-2.5 px-3 font-medium text-[#14281D]">
+                        {log.userName} <span className="text-[10px] text-[#5F7367]">({log.userId})</span>
+                      </td>
+                      <td className="py-2.5 px-3 font-semibold text-[#0E5A33]">
+                        {log.action}
+                      </td>
+                      <td className="py-2.5 px-3 text-[#5F7367] max-w-xs truncate" title={log.details}>
+                        {log.details || log.reason || '—'}
+                      </td>
+                      <td className="py-2.5 pl-3 text-right">
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded-[6px] font-semibold text-[10px] ${
+                            log.result === 'succes'
+                              ? 'bg-[#E8F5E0] text-[#0E5A33]'
+                              : log.result === 'refuse'
+                              ? 'bg-amber-50 text-amber-800'
+                              : 'bg-red-50 text-[#DC2626]'
+                          }`}
+                        >
+                          {log.result === 'succes' ? 'Succès' : log.result === 'refuse' ? 'Refusé' : 'Erreur'}
+                        </span>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
     </div>
   );
 }

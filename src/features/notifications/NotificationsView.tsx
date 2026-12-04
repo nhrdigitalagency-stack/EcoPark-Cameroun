@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Bell, CheckCheck } from 'lucide-react';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { formatDateTime } from '../../lib/format';
@@ -8,12 +8,21 @@ import type { NavSection } from '../../types/ecopark';
 
 export function NotificationsView({
   onNavigate,
+  routeSegments,
+  onSubPathChange,
 }: {
-  onNavigate: (section: NavSection, payload?: { openModal?: string; searchId?: string }) => void;
+  onNavigate: (
+    section: NavSection,
+    payload?: { openModal?: string; searchId?: string; subSegments?: string[] }
+  ) => void;
+  routeSegments?: string[];
+  onSubPathChange?: (segments: string[]) => void;
 }) {
   const { state, currentUser, userNotifications, markNotificationRead, markAllNotificationsRead } =
     useParkStore();
-  const [onlyUnread, setOnlyUnread] = useState(false);
+  const [onlyUnread, setOnlyUnread] = useState(() => routeSegments?.[0] === 'non-lues');
+
+
 
   const tz = state.settings.timezone;
   const visible = onlyUnread ? userNotifications.filter((n) => !n.isRead) : userNotifications;

@@ -32,7 +32,11 @@ import { PWAInstallButton } from '../ui/PWAInstallButton';
 
 interface AppShellProps {
   activeSection: NavSection;
-  onNavigate: (section: NavSection, payload?: { openModal?: string; searchId?: string }) => void;
+  currentPath: string;
+  onNavigate: (
+    section: NavSection,
+    payload?: { openModal?: string; searchId?: string; subSegments?: string[] }
+  ) => void;
   children: React.ReactNode;
 }
 
@@ -75,7 +79,7 @@ const SECTION_TITLES: Record<NavSection, string> = {
   profile: 'Mon profil',
 };
 
-export function AppShell({ activeSection, onNavigate, children }: AppShellProps) {
+export function AppShell({ activeSection, currentPath, onNavigate, children }: AppShellProps) {
   const {
     state,
     currentUser,
@@ -396,9 +400,17 @@ export function AppShell({ activeSection, onNavigate, children }: AppShellProps)
             >
               <Menu className="w-5 h-5" />
             </button>
-            <h1 className="text-lg font-bold text-[#14281D] truncate">
-              {SECTION_TITLES[activeSection]}
-            </h1>
+            <div className="min-w-0">
+              <h1 className="text-base sm:text-lg font-bold text-[#14281D] truncate leading-tight">
+                {SECTION_TITLES[activeSection]}
+              </h1>
+              <div
+                title={currentPath}
+                className="text-[11px] font-mono text-[#0E5A33]/80 truncate leading-tight"
+              >
+                {currentPath}
+              </div>
+            </div>
           </div>
 
           {/* Search & Utilities */}

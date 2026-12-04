@@ -37,7 +37,12 @@ const ALL_CATEGORIES: ServiceCategory[] = [
   'evenement',
 ];
 
-export function SettingsView() {
+interface SettingsViewProps {
+  routeSegments?: string[];
+  onSubPathChange?: (segments: string[]) => void;
+}
+
+export function SettingsView({ routeSegments, onSubPathChange }: SettingsViewProps = {}) {
   const {
     state,
     updateSettings,
@@ -54,7 +59,13 @@ export function SettingsView() {
   const tz = state.settings.timezone;
   const currency = state.settings.currency;
 
-  const [tab, setTab] = useState<'park' | 'tarifs' | 'history' | 'integrations'>('park');
+  const [tab, setTab] = useState<'park' | 'tarifs' | 'history' | 'integrations'>(() => {
+    const seg0 = routeSegments?.[0];
+    if (seg0 === 'tarifs') return 'tarifs';
+    if (seg0 === 'historique-tarifs') return 'history';
+    if (seg0 === 'integrations') return 'integrations';
+    return 'park';
+  });
   const [confirmReset, setConfirmReset] = useState(false);
   const [form, setForm] = useState(state.settings);
   const [cloudStatus, setCloudStatus] = useState<{
@@ -95,8 +106,17 @@ export function SettingsView() {
   }, [tab]);
 
   // Service modals
-  const [newServiceOpen, setNewServiceOpen] = useState(false);
-  const [editService, setEditService] = useState<ServiceItem | null>(null);
+  const [newServiceOpen, setNewServiceOpen] = useState(
+    () => routeSegments?.[1] === 'nouvelle-prestation'
+  );
+  const [editService, setEditService] = useState<ServiceItem | null>(() => {
+    if (routeSegments?.[0] === 'tarifs' && routeSegments[1] && routeSegments[1] !== 'nouvelle-prestation') {
+      return state.services.find((s) => s.code === routeSegments[1]) ?? null;
+    }
+    return null;
+  });
+
+
 
   const [srvCode, setSrvCode] = useState('');
   const [srvName, setSrvName] = useState('');
@@ -888,19 +908,19 @@ export function SettingsView() {
                   }
                   setCloudActionBusy('email');
                   try {
-                    const resp = await fetch('/api/emails/send-ticket', {
+                    const resp = await authFetch('/api/emails/send-ticket', {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({
                         to: target,
-                        customerName: 'Test Direction EcoPark',
-                        reservationRef: 'RES-TEST-001',
-                        ticketRef: 'TKT-TEST-001',
+                        customerName: 'Direction EcoPark',
+                        reservationRef: 'VERIF-EMAIL',
+                        ticketRef: 'VERIF-TKT',
                         validDate: new Date().toISOString().slice(0, 10),
                         timeSlot: 'Matin (08:00 – 12:00)',
-                        persons: 2,
-                        expectedAmountFormatted: formatCurrency(5000, currency),
-                        depositPaidFormatted: formatCurrency(1500, currency),
+                        persons: 1,
+                        expectedAmountFormatted: formatCurrency(0, currency),
+                        depositPaidFormatted: formatCurrency(0, currency),
                         parkName: state.settings.parkName,
                       }),
                     });

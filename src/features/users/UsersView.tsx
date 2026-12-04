@@ -10,13 +10,37 @@ import type { AppRole, StaffUser } from '../../types/ecopark';
 
 const ALL_ROLES: AppRole[] = ['admin', 'reception', 'controle', 'caissier', 'responsable'];
 
-export function UsersView() {
+interface UsersViewProps {
+  routeSegments?: string[];
+  onSubPathChange?: (segments: string[]) => void;
+}
+
+export function UsersView({ routeSegments, onSubPathChange }: UsersViewProps = {}) {
   const { state, createStaffUser, updateStaffUser, resetStaffPassword } = useParkStore();
   const tz = state.settings.timezone;
 
-  const [createOpen, setCreateOpen] = useState(false);
-  const [editUser, setEditUser] = useState<StaffUser | null>(null);
+  const [createOpen, setCreateOpen] = useState(() => routeSegments?.[0] === 'nouveau-compte');
+  const [editUser, setEditUser] = useState<StaffUser | null>(() => {
+    if (routeSegments?.[0] === 'edition' && routeSegments[1]) {
+      return (
+        state.users.find(
+          (u) => u.username.toLowerCase() === routeSegments[1].toLowerCase()
+        ) ?? null
+      );
+    }
+    return null;
+  });
   const [userQuery, setUserQuery] = useState('');
+
+  const closeCreateModal = () => {
+    setCreateOpen(false);
+    onSubPathChange?.([]);
+  };
+
+  const closeEditModal = () => {
+    setEditUser(null);
+    onSubPathChange?.([]);
+  };
 
   const filteredUsers = useMemo(() => {
     const q = userQuery.trim().toLowerCase();
@@ -66,7 +90,7 @@ export function UsersView() {
         return;
       }
       toast.success(res.message);
-      setCreateOpen(false);
+      closeCreateModal();
       setFullName('');
       setUsername('');
       setEmail('');
@@ -80,6 +104,7 @@ export function UsersView() {
 
   const openEdit = (u: StaffUser) => {
     setEditUser(u);
+    onSubPathChange?.(['edition', u.username]);
     setEditName(u.fullName);
     setEditPhone(u.phone);
     setEditRoles([...u.roles]);
@@ -101,7 +126,7 @@ export function UsersView() {
       return;
     }
     toast.success(res.message);
-    setEditUser(null);
+    closeEditModal();
   };
 
   return (
@@ -115,7 +140,10 @@ export function UsersView() {
         </div>
         <button
           type="button"
-          onClick={() => setCreateOpen(true)}
+          onClick={() => {
+            setCreateOpen(true);
+            onSubPathChange?.(['nouveau-compte']);
+          }}
           className="min-h-[44px] px-4 py-2.5 rounded-[10px] bg-[#0E5A33] hover:bg-[#0A3F25] text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
         >
           <UserPlus className="w-4 h-4" />
@@ -209,7 +237,7 @@ export function UsersView() {
       {/* CREATE USER MODAL */}
       <Modal
         open={createOpen}
-        onClose={() => setCreateOpen(false)}
+        onClose={closeCreateModal}
         title="Nouveau compte employé"
         subtitle="Mot de passe initial de 10 caractères minimum."
         maxWidthClass="max-w-lg"
@@ -315,7 +343,7 @@ export function UsersView() {
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
-              onClick={() => setCreateOpen(false)}
+              onClick={closeCreateModal}
               className="min-h-[42px] px-4 rounded-[10px] border border-[#E2E8DF] text-sm font-semibold text-[#5F7367] cursor-pointer"
             >
               Annuler
@@ -334,7 +362,7 @@ export function UsersView() {
       {/* EDIT USER MODAL */}
       <Modal
         open={Boolean(editUser)}
-        onClose={() => setEditUser(null)}
+        onClose={closeEditModal}
         title={`Modifier ${editUser?.fullName ?? ''}`}
         maxWidthClass="max-w-lg"
       >
@@ -436,7 +464,7 @@ export function UsersView() {
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setEditUser(null)}
+                onClick={closeEditModal}
                 className="min-h-[42px] px-4 rounded-[10px] border border-[#E2E8DF] text-sm font-semibold text-[#5F7367] cursor-pointer"
               >
                 Annuler
