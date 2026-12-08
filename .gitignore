@@ -1,0 +1,15 @@
+.aistudio/
+node_modules/
+build/
+dist/
+dev-dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+env/
+public/assets/aistudio/Capture_*
+public/assets/aistudio/Paste_*
+public/assets/aistudio/Cahier_des_charges_*
+public/assets/aistudio/photo_2026-11-27_11-35-28_613694f5.jpg
