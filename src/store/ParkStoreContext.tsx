@@ -50,6 +50,7 @@ const STORAGE_KEY = 'ecopark_cm_state_v5_prod';
 const OUTBOX_KEY = 'ecopark_cm_outbox_v5_prod';
 const SCANS_KEY = 'ecopark_cm_scans_v5_prod';
 const CHANNEL_NAME = 'ecopark_cm_realtime_v5_prod';
+const SESSION_AUTH_KEY = 'ecopark_cm_session_v1';
 
 export interface EntityFinancials {
   expected: number;
@@ -236,8 +237,9 @@ interface ParkStoreContextValue {
   activeUserCashSession: CashSession | null;
   unreadNotificationsCount: number;
   userNotifications: ParkNotification[];
-  // Auth & Security (Server-verified scrypt + in-memory Bearer token)
+  // Auth & Security (Server-verified scrypt + sessionStorage/HttpOnly cookie session)
   authToken: string | null;
+  isRestoringSession: boolean;
   needsAdminBootstrap: boolean;
   authStatusChecked: boolean;
   cloudSyncStatus: 'idle' | 'syncing' | 'synced' | 'offline' | 'error';
@@ -426,6 +428,46 @@ function loadScans(): ScanRecord[] {
   return [];
 }
 
+interface StoredSessionAuth {
+  userId: string;
+  token: string;
+}
+
+function loadSessionAuth(): StoredSessionAuth | null {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return null;
+    const raw = window.sessionStorage.getItem(SESSION_AUTH_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredSessionAuth>;
+    if (typeof parsed.userId === 'string' && parsed.userId && typeof parsed.token === 'string' && parsed.token) {
+      return { userId: parsed.userId, token: parsed.token };
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function saveSessionAuth(userId: string, token: string): void {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.setItem(SESSION_AUTH_KEY, JSON.stringify({ userId, token }));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function clearSessionAuth(): void {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.removeItem(SESSION_AUTH_KEY);
+    }
+  } catch {
+    // ignore
+  }
+}
+
 export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<ParkStateSnapshot>(loadPersistedState);
   const [outbox, setOutbox] = useState<SyncOperation[]>(loadOutbox);
@@ -436,10 +478,12 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
   );
   const [simulatedOffline, setSimulatedOffline] = useState<boolean>(false);
 
-  // Strictly in-memory session state (Bearer token & user ID are never persisted in localStorage)
-  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
-  const [authToken, setAuthToken] = useState<string | null>(null);
-  const authTokenRef = useRef<string | null>(null);
+  // Restore session across page reloads from sessionStorage (verified with /api/auth/me + HttpOnly cookie)
+  const [initialSession] = useState<StoredSessionAuth | null>(() => loadSessionAuth());
+  const [currentUserId, setCurrentUserId] = useState<string | null>(() => initialSession?.userId ?? null);
+  const [authToken, setAuthToken] = useState<string | null>(() => initialSession?.token ?? null);
+  const authTokenRef = useRef<string | null>(initialSession?.token ?? null);
+  const [isRestoringSession, setIsRestoringSession] = useState<boolean>(() => !initialSession);
   const [needsAdminBootstrap, setNeedsAdminBootstrap] = useState<boolean>(false);
   const [authStatusChecked, setAuthStatusChecked] = useState<boolean>(false);
   const [cloudSyncStatus, setCloudSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'offline' | 'error'>('idle');
@@ -489,12 +533,75 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
+  // Validate or restore active session on boot/reload via /api/auth/me (Bearer or HttpOnly cookie)
+  useEffect(() => {
+    let active = true;
+    const existingToken = authTokenRef.current;
+    const headers: Record<string, string> = {};
+    if (existingToken) {
+      headers.Authorization = `Bearer ${existingToken}`;
+    }
+
+    fetch('/api/auth/me', {
+      cache: 'no-store',
+      credentials: 'same-origin',
+      headers,
+    })
+      .then(async (resp) => {
+        if (!active) return;
+        if (resp.status === 401) {
+          clearSessionAuth();
+          authTokenRef.current = null;
+          setAuthToken(null);
+          setCurrentUserId(null);
+          return;
+        }
+        if (!resp.ok) return;
+        const data = (await resp.json().catch(() => null)) as {
+          ok?: boolean;
+          token?: string;
+          user?: StaffUser;
+        } | null;
+        if (!active || !data?.ok || !data.user || !data.user.isActive) return;
+
+        const restoredUser = { ...data.user, passwordHash: '' };
+        const effectiveToken = data.token || existingToken || '';
+        if (effectiveToken) {
+          authTokenRef.current = effectiveToken;
+          setAuthToken(effectiveToken);
+          saveSessionAuth(restoredUser.id, effectiveToken);
+        }
+        setState((prev) => {
+          const exists = prev.users.some((u) => u.id === restoredUser.id);
+          const users = exists
+            ? prev.users.map((u) => (u.id === restoredUser.id ? { ...u, ...restoredUser, passwordHash: '' } : u))
+            : [...prev.users, restoredUser];
+          return { ...prev, users };
+        });
+        setCurrentUserId(restoredUser.id);
+      })
+      .catch(() => {
+        // Offline or network error: keep sessionStorage session intact for offline PWA usage
+      })
+      .finally(() => {
+        if (active) setIsRestoringSession(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const authFetch = useCallback(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const headers = new Headers(init?.headers ?? {});
     if (authTokenRef.current && !headers.has('Authorization')) {
       headers.set('Authorization', `Bearer ${authTokenRef.current}`);
     }
-    return fetch(input, { ...init, headers });
+    return fetch(input, {
+      ...init,
+      credentials: init?.credentials ?? 'same-origin',
+      headers,
+    });
   }, []);
 
   // Hydrate from IndexedDB on initial mount only if version >= 5
@@ -797,6 +904,7 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
       try {
         const resp = await fetch('/api/auth/bootstrap', {
           method: 'POST',
+          credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ password, fullName }),
         });
@@ -814,6 +922,7 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
         const adminUser = json.user;
         authTokenRef.current = json.token;
         setAuthToken(json.token);
+        saveSessionAuth(adminUser.id, json.token);
         setNeedsAdminBootstrap(false);
 
         const now = new Date().toISOString();
@@ -948,6 +1057,7 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
       const authedUser = json.user;
       authTokenRef.current = json.token;
       setAuthToken(json.token);
+      saveSessionAuth(authedUser.id, json.token);
       setNeedsAdminBootstrap(false);
 
       const now = new Date().toISOString();
@@ -984,12 +1094,12 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
 
   const logout = useCallback(() => {
     const activeToken = authTokenRef.current;
-    if (activeToken) {
-      void fetch('/api/auth/logout', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${activeToken}` },
-      }).catch(() => undefined);
-    }
+    void fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: activeToken ? { Authorization: `Bearer ${activeToken}` } : {},
+    }).catch(() => undefined);
+    clearSessionAuth();
     if (currentUser) {
       setState((prev) => {
         const next = { ...prev, auditLogs: [...prev.auditLogs] };
@@ -4151,6 +4261,7 @@ export function ParkStoreProvider({ children }: { children: React.ReactNode }) {
     unreadNotificationsCount,
     userNotifications,
     authToken,
+    isRestoringSession,
     needsAdminBootstrap,
     authStatusChecked,
     cloudSyncStatus,

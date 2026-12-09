@@ -36,7 +36,7 @@ function readInitialBrowserRoute() {
 }
 
 function AuthenticatedApp() {
-  const { state, currentUser, needsAdminBootstrap, logout } = useParkStore();
+  const { state, currentUser, isRestoringSession, needsAdminBootstrap, logout } = useParkStore();
   const initialRouteRef = useRef(readInitialBrowserRoute());
 
   const [activeSection, setActiveSection] = useState<NavSection>(
@@ -82,6 +82,9 @@ function AuthenticatedApp() {
   ]);
 
   useEffect(() => {
+    if (isRestoringSession && !currentUser) {
+      return;
+    }
     syncBrowserUrl(currentUrlPath, false);
     if (!currentUser) {
       if (showPublicPortal) {
@@ -94,7 +97,16 @@ function AuthenticatedApp() {
     } else {
       syncDocumentTitle([SECTION_LABELS_SHORT[activeSection], ...subSegments]);
     }
-  }, [currentUrlPath, currentUser, showPublicPortal, publicSubSegments, needsAdminBootstrap, activeSection, subSegments]);
+  }, [
+    currentUrlPath,
+    currentUser,
+    isRestoringSession,
+    showPublicPortal,
+    publicSubSegments,
+    needsAdminBootstrap,
+    activeSection,
+    subSegments,
+  ]);
 
   // Listen to browser Back / Forward navigation (popstate)
   useEffect(() => {
@@ -198,6 +210,13 @@ function AuthenticatedApp() {
   }, []);
 
   if (!currentUser) {
+    if (isRestoringSession && !showPublicPortal) {
+      return (
+        <div className="min-h-screen flex items-center justify-center bg-[#F6F9F5] text-sm text-[#5F7367]">
+          Restauration de la session…
+        </div>
+      );
+    }
     if (showPublicPortal) {
       return (
         <PublicBookingView

@@ -37,7 +37,10 @@ interface AuthTokenPayload {
 
 interface AuthenticatedRequest extends express.Request {
   auth?: AuthTokenPayload;
+  authToken?: string;
 }
+
+const SESSION_COOKIE_NAME = 'ecopark_session';
 
 // Server-side in-memory caches (synchronized with Supabase park_snapshots)
 let cachedCredentials: Record<string, CredentialRecord> = {};
@@ -144,10 +147,64 @@ function verifyAuthToken(token: string): AuthTokenPayload | null {
   }
 }
 
-function extractBearerToken(req: express.Request): string {
+function parseCookieValue(req: express.Request, name: string): string {
+  const cookieHeader = req.get('cookie') || '';
+  if (!cookieHeader) return '';
+  for (const part of cookieHeader.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx === -1) continue;
+    const key = part.slice(0, eqIdx).trim();
+    if (key === name) {
+      try {
+        return decodeURIComponent(part.slice(eqIdx + 1).trim());
+      } catch {
+        return part.slice(eqIdx + 1).trim();
+      }
+    }
+  }
+  return '';
+}
+
+function extractSessionToken(req: express.Request): string {
   const header = req.get('authorization') || '';
-  if (!header.toLowerCase().startsWith('bearer ')) return '';
-  return header.slice(7).trim();
+  if (header.toLowerCase().startsWith('bearer ')) {
+    const bearer = header.slice(7).trim();
+    if (bearer) return bearer;
+  }
+  return parseCookieValue(req, SESSION_COOKIE_NAME);
+}
+
+function isHttpsRequest(req: express.Request): boolean {
+  const proto = (req.get('x-forwarded-proto') || '').split(',')[0].trim().toLowerCase();
+  return req.secure || proto === 'https';
+}
+
+function setSessionCookie(req: express.Request, res: express.Response, token: string): void {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${SESSION_TTL_SECONDS}`,
+  ];
+  if (isHttpsRequest(req)) {
+    parts.push('Secure');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearSessionCookie(req: express.Request, res: express.Response): void {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    'Max-Age=0',
+  ];
+  if (isHttpsRequest(req)) {
+    parts.push('Secure');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
 }
 
 function requireAuth(
@@ -155,13 +212,14 @@ function requireAuth(
   res: express.Response,
   next: express.NextFunction
 ) {
-  const token = extractBearerToken(req);
+  const token = extractSessionToken(req);
   const payload = verifyAuthToken(token);
   if (!payload) {
     res.status(401).json({ ok: false, message: 'Session non authentifiée ou expirée. Veuillez vous reconnecter.' });
     return;
   }
   req.auth = payload;
+  req.authToken = token;
   next();
 }
 
@@ -470,6 +528,7 @@ export function createApiApp(): express.Express {
       adminUser = { ...adminUser, passwordHash: '', lastSignInAt: now };
 
       const token = signAuthToken(adminUser);
+      setSessionCookie(req, res, token);
       res.json({
         ok: true,
         token,
@@ -566,6 +625,7 @@ export function createApiApp(): express.Express {
       };
 
       const token = signAuthToken(safeUser);
+      setSessionCookie(req, res, token);
       res.json({
         ok: true,
         token,
@@ -593,16 +653,19 @@ export function createApiApp(): express.Express {
         res.status(401).json({ ok: false, message: 'Compte introuvable ou désactivé.' });
         return;
       }
-      res.json({ ok: true, user: { ...matched, passwordHash: '' } });
+      res.json({ ok: true, token: req.authToken, user: { ...matched, passwordHash: '' } });
     } catch {
       res.status(500).json({ ok: false, message: 'Impossible de vérifier la session.' });
     }
   });
 
-  app.post('/api/auth/logout', requireAuth, (req: AuthenticatedRequest, res) => {
-    if (req.auth?.jti) {
-      revokedTokenIds.add(req.auth.jti);
+  app.post('/api/auth/logout', (req: express.Request, res) => {
+    const token = extractSessionToken(req);
+    const payload = verifyAuthToken(token);
+    if (payload?.jti) {
+      revokedTokenIds.add(payload.jti);
     }
+    clearSessionCookie(req, res);
     res.json({ ok: true, message: 'Session fermée.' });
   });
 
